@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="shared_pdfs"
+        path="shared_pdfs/" />
+    <cache-path
+        name="shared_calendar"
+        path="shared_calendar/" />
+    <cache-path
+        name="emergency_prints"
+        path="emergency_prints/" />
+    <cache-path
+        name="wealth_prints"
+        path="wealth_prints/" />
+    <cache-path
+        name="library_prints"
+        path="library_prints/" />
+    <files-path
+        name="files"
+        path="." />
+</paths>

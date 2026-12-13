@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="database" path="familyos_database.db" />
+        <include domain="database" path="familyos_meal_database.db" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="com.google.gms.appid.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="familyos_database.db" />
+        <include domain="database" path="familyos_meal_database.db" />
+        <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="com.google.gms.appid.xml" />
+    </device-transfer>
+</data-extraction-rules>

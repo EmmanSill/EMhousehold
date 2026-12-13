@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sun crest -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M54,28 A11,11 0 1,1 53.99,28 Z" />
+    <!-- Upper horizon wave -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M24,54 Q39,46 54,54 T84,54 L84,62 Q69,54 54,62 T24,62 Z" />
+    <!-- Lower calm wave -->
+    <path
+        android:fillColor="#E0F2FE"
+        android:pathData="M24,66 Q39,58 54,66 T84,66 L84,74 Q69,66 54,74 T24,74 Z" />
+</vector>

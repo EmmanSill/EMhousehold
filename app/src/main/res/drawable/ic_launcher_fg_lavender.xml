@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left and right petals -->
+    <path
+        android:fillColor="#C4B5FD"
+        android:pathData="M54,72 C36,68 28,53 34,38 C45,42 52,54 54,72 Z" />
+    <path
+        android:fillColor="#C4B5FD"
+        android:pathData="M54,72 C72,68 80,53 74,38 C63,42 56,54 54,72 Z" />
+    <!-- Center bloom petal -->
+    <path
+        android:fillColor="#F5F3FF"
+        android:pathData="M54,28 C63,40 63,58 54,74 C45,58 45,40 54,28 Z" />
+</vector>

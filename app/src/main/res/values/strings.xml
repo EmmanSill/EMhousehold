@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">FamilyOS</string>
+    <string name="play_store_short_description">Family hub for kitchen, chores, wardrobe, body care, relationships &amp; gift budgets.</string>
+    <string name="privacy_policy_title">Privacy Policy &amp; Google Play Data Safety</string>
+    <string name="delete_account_and_data_label">Delete Cloud Account &amp; Data</string>
+    <string name="wipe_local_data_label">Wipe All Local Device Data</string>
+    <string name="cover_artwork_content_description">Peaceful sunlit family home sanctuary illustration</string>
+    <string name="cover_sanctuary_label">CHOOSE YOUR FAMILY SANCTUARY</string>
+    <string name="cover_enter_kitchen_cta">Enter FamilyOS</string>
+    <string name="drawer_appearance_theme_label">Theme Appearance</string>
+    <string name="drawer_peaceful_cover_label">Peaceful Cover</string>
+    <string name="widget_family_kitchen_label">FamilyOS Hub</string>
+    <string name="widget_family_kitchen_description">Peaceful Sanctuary view of today\'s planned meals, needed grocery count, and quick home actions.</string>
+    <string name="widget_finance_overview_label">Finance Overview</string>
+    <string name="widget_finance_overview_description">Live household net worth, liquid cash, monthly surplus, and financial health score.</string>
+    <string name="widget_upcoming_bills_label">Upcoming Bills &amp; Cards</string>
+    <string name="widget_upcoming_bills_description">Next unpaid recurring bills and credit card due dates at a glance.</string>
+    <string name="widget_home_bank_jars_label">Family Home Bank Jars</string>
+    <string name="widget_home_bank_jars_description">Live pocket-money jar balances, treasury backing status, and pending approval count.</string>
+    <string name="widget_goals_wishlist_label">Savings Goals &amp; Buy Queue</string>
+    <string name="widget_goals_wishlist_description">Progress toward household milestones and Buy-vs-Save goals.</string>
+</resources>

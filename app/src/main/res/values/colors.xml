@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sanctuary_linen">#FFF9F6F0</color>
+    <color name="sanctuary_ivory">#FFFFFCF8</color>
+    <color name="sanctuary_sand">#FFF1E9DA</color>
+    <color name="sanctuary_forest">#FF1B3B36</color>
+    <color name="sanctuary_forest_deep">#FF122925</color>
+    <color name="sanctuary_gold">#FFD9B263</color>
+    <color name="sanctuary_honey">#FFC59B43</color>
+    <color name="sanctuary_dark_canvas">#FF0F1B1D</color>
+    <color name="sanctuary_dark_card">#FF172729</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Peaceful Sanctuary Widget Tokens (Light Mode) -->
+    <color name="widget_surface">#FFF6F1E6</color>
+    <color name="widget_surface_elevated">#FFEFE7D6</color>
+    <color name="widget_card_bg">#FFFFFCF7</color>
+    <color name="widget_card_border">#FFE2D5BC</color>
+    <color name="widget_text_primary">#FF1C3531</color>
+    <color name="widget_text_secondary">#FF5D736C</color>
+    <color name="widget_badge_bg">#FF1C3531</color>
+    <color name="widget_badge_text">#FFF3C97A</color>
+    <color name="widget_cta_bg">#FF1C3531</color>
+    <color name="widget_cta_text">#FFF6F1E7</color>
+    <color name="widget_status_pill_bg">#FFDCE8E2</color>
+    <color name="widget_status_pill_text">#FF1C3531</color>
+    <color name="widget_gold_accent">#FFB7791F</color>
+</resources>
