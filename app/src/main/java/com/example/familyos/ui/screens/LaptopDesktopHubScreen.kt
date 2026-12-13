@@ -75,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,7 @@ import com.example.familyos.model.SupabaseHouseholdRecord
 import com.example.familyos.model.SupabaseMigrationStatus
 import com.example.familyos.ui.components.AdaptiveSplitPaneLayout
 import com.example.familyos.ui.components.DesktopKeycapBadge
+import com.example.familyos.ui.components.FamilyAppDistributionCard
 import com.example.familyos.ui.components.desktopHoverSurface
 import com.example.familyos.ui.components.rememberResponsiveMetrics
 import kotlinx.coroutines.launch
@@ -140,6 +142,9 @@ fun LaptopDesktopHubScreen(
   onUploadHouseholdPhoto: (Uri, String) -> Unit,
   onMigrateToSupabase: () -> Unit,
   onPullFromSupabase: () -> Unit,
+  onShareApk: () -> Unit = {},
+  onSyncFamilyPhotosNow: () -> Unit = {},
+  onClearPendingJoinCode: () -> Unit = {},
   onToggleCompactDensity: (Boolean) -> Unit,
   onToggleShortcutHints: (Boolean) -> Unit,
   onToggleCompactRail: (Boolean) -> Unit,
@@ -160,7 +165,13 @@ fun LaptopDesktopHubScreen(
   var emailInput by rememberSaveable { mutableStateOf("") }
   var passwordInput by rememberSaveable { mutableStateOf("") }
   var newHouseholdInput by rememberSaveable { mutableStateOf(householdName.ifBlank { "FamilyOS Home" }) }
-  var joinCodeInput by rememberSaveable { mutableStateOf("") }
+  var joinCodeInput by rememberSaveable { mutableStateOf(supabaseState.pendingJoinInviteCode) }
+
+  LaunchedEffect(supabaseState.pendingJoinInviteCode) {
+    if (supabaseState.pendingJoinInviteCode.isNotBlank()) {
+      joinCodeInput = supabaseState.pendingJoinInviteCode
+    }
+  }
 
   val deployGuideMarkdown = remember(
     householdName,
@@ -327,6 +338,13 @@ fun LaptopDesktopHubScreen(
                 "Supabase: Ready"
               } else {
                 "Supabase: Needs Secrets"
+              }
+            )
+            WebHubStatusPill(
+              if (supabaseState.realtimeEventCount > 0) {
+                "Realtime: ${supabaseState.realtimeStatus.label} (${supabaseState.realtimeEventCount})"
+              } else {
+                "Realtime: ${supabaseState.realtimeStatus.label}"
               }
             )
             WebHubStatusPill("8 Sync Domains + Photos")
@@ -1091,6 +1109,20 @@ fun LaptopDesktopHubScreen(
     }
   }
 
+  val familyDistributionCard: @Composable () -> Unit = {
+    FamilyAppDistributionCard(
+      householdName = householdName,
+      supabaseState = supabaseState,
+      localWebServerState = localWebServerState,
+      onShareApk = onShareApk,
+      onStartWifiServer = onStartLocalWebServer,
+      onStopWifiServer = onStopLocalWebServer,
+      onRegenerateWifiPin = onRegenerateLocalWebPin,
+      onSyncPhotosNow = onSyncFamilyPhotosNow,
+      onCopyText = copyText
+    )
+  }
+
   val leftPaneContent: @Composable () -> Unit = {
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
@@ -1098,6 +1130,7 @@ fun LaptopDesktopHubScreen(
       verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
       item(key = "hero") { heroCard() }
+      item(key = "family_distribution") { familyDistributionCard() }
       item(key = "wifi_server") { localWebServerCard() }
       item(key = "controls") { desktopControlsCard() }
     }
@@ -1193,6 +1226,7 @@ fun LaptopDesktopHubScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
           ) {
             item(key = "sp_hero") { heroCard() }
+            item(key = "sp_family_distribution") { familyDistributionCard() }
             item(key = "sp_supabase") { supabaseConsoleCard() }
             item(key = "sp_verifier") {
               SupabaseLiveVerifierCard(

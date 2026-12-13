@@ -96,6 +96,7 @@ import com.example.familyos.model.SyncDomainHealth
 import com.example.familyos.model.SyncStateLevel
 import com.example.familyos.ui.components.AdminClearActivityLogDialog
 import com.example.familyos.ui.components.DatabaseHealthPanel
+import com.example.familyos.ui.components.FamilyShareEntryCard
 import com.example.familyos.ui.components.SanctuarySubScreenTopBar
 import com.example.familyos.ui.components.SemanticStatusPill
 import com.example.familyos.ui.components.StatusPillTone
@@ -139,6 +140,7 @@ fun SyncCenterScreen(
   onRepairDatabaseIntegrity: () -> Unit = {},
   onReplayStuckSyncOps: () -> Unit = {},
   onOpenHouseholdAdmin: (() -> Unit)? = null,
+  onOpenFamilyAppShare: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -177,6 +179,13 @@ fun SyncCenterScreen(
       // 1. Live Sync Health Hero Card
       item(key = "sync_health_hero") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (onOpenFamilyAppShare != null) {
+            FamilyShareEntryCard(
+              householdName = diagnostics.householdName,
+              inviteCode = diagnostics.inviteCode,
+              onOpenShareHub = onOpenFamilyAppShare
+            )
+          }
           if (onOpenHouseholdAdmin != null) {
             OutlinedButton(
               onClick = onOpenHouseholdAdmin,

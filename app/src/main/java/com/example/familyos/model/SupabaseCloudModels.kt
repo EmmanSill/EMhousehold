@@ -50,6 +50,13 @@ data class SupabaseStorageMediaItem(
   val uploadedAtLabel: String
 )
 
+enum class SupabaseRealtimeStatus(val label: String) {
+  DISCONNECTED("Realtime Standby"),
+  CONNECTING("Connecting Realtime..."),
+  CONNECTED("Live Realtime Active"),
+  RECONNECTING("Reconnecting Realtime...")
+}
+
 data class SupabaseCloudState(
   val isPrimaryDatabaseActive: Boolean = true,
   val isConfigured: Boolean = false,
@@ -58,6 +65,13 @@ data class SupabaseCloudState(
   val isVerifying: Boolean = false,
   val isUploadingMedia: Boolean = false,
   val isSignedIn: Boolean = false,
+  val realtimeStatus: SupabaseRealtimeStatus = SupabaseRealtimeStatus.DISCONNECTED,
+  val realtimeEventCount: Int = 0,
+  val photosUploadedCount: Int = 0,
+  val photosCachedCount: Int = 0,
+  val isSyncingPhotos: Boolean = false,
+  val isPreparingApkShare: Boolean = false,
+  val pendingJoinInviteCode: String = "",
   val authProviderLabel: String = "",
   val userEmail: String = "",
   val userId: String = "",

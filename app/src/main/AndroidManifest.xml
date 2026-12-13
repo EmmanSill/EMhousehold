@@ -45,6 +45,10 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="text/plain" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
     </queries>
 
     <application
@@ -185,6 +189,9 @@
                 <data
                     android:scheme="familyos"
                     android:host="laptop" />
+                <data
+                    android:scheme="familyos"
+                    android:host="join" />
             </intent-filter>
 
             <!-- Android Share Sheet support for Samsung Food recipes/links and PDF recipe files -->

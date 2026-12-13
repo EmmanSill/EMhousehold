@@ -17,7 +17,7 @@ import androidx.work.WorkerParameters
 import com.example.familyos.data.local.AppDatabase
 import com.example.familyos.data.local.SettingsStorageManager
 import com.example.familyos.data.repository.FinanceRepository
-import com.example.familyos.data.sync.FirestoreSyncEngine
+import com.example.familyos.data.sync.SupabaseSyncEngine
 import com.example.familyos.domain.FamilyNotificationHelper
 import com.example.familyos.domain.FinanceCalculationEngine
 import com.example.familyos.domain.QuietHoursEvaluator
@@ -209,7 +209,7 @@ class FinanceBillReminderWorker(
 
 /**
  * Connected-network WorkManager worker that drains pending Finance & Home Bank outbox sync
- * items through FamilyOS's unified [FirestoreSyncEngine] and refreshes all 4 Finance widgets.
+ * items directly to Supabase PostgreSQL via [SupabaseSyncEngine] and refreshes all 4 Finance widgets.
  */
 class FinanceCloudSyncWorker(
   appContext: Context,
@@ -218,8 +218,8 @@ class FinanceCloudSyncWorker(
 
   override suspend fun doWork(): Result {
     return runCatching {
-      val syncEngine = FirestoreSyncEngine(applicationContext)
-      syncEngine.drainQueueToFirestore()
+      val syncEngine = SupabaseSyncEngine(applicationContext)
+      syncEngine.drainQueueToSupabase()
       FinanceWidgetUpdater.refreshAll(applicationContext)
       Result.success()
     }.getOrElse {

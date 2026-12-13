@@ -2,25 +2,15 @@ package com.example.familyos.data.repository
 
 import android.content.Context
 import android.util.Log
-import com.example.R
+import com.example.familyos.data.remote.SupabaseDomainSyncMapper
+import com.example.familyos.data.remote.SupabaseDomainWorkspaceHelper
 import com.example.familyos.domain.RolesAndParentingEngine
-import com.example.familyos.domain.suspendRunCatching
 import com.example.familyos.model.FamilyMember
 import com.example.familyos.model.RolesAndParentingSnapshot
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.snapshots
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -29,7 +19,8 @@ import java.io.File
  * Husband/Wife/Guardian Child Training & Development Preparedness System.
  *
  * - Persists immediately to private app storage (`filesDir/roles_and_parenting_v1.json`)
- * - Automatically syncs snapshots with Firestore `/households/{householdId}/workspace/rolesParenting`
+ * - Automatically syncs directly with Supabase (`household_workspaces` + normalized parenting tables)
+ *   and receives live updates via Supabase Realtime.
  */
 class RolesAndParentingRepository(context: Context) {
 
@@ -41,12 +32,6 @@ class RolesAndParentingRepository(context: Context) {
     .build()
 
   private val adapter = moshi.adapter(RolesAndParentingSnapshot::class.java)
-
-  private val firestore: FirebaseFirestore by lazy {
-    FirebaseFirestore.getInstance(
-      appContext.getString(R.string.firestore_database_id)
-    )
-  }
 
   fun loadLocalSnapshot(members: List<FamilyMember> = emptyList()): RolesAndParentingSnapshot {
     if (!storageFile.exists()) {
@@ -82,77 +67,30 @@ class RolesAndParentingRepository(context: Context) {
 
   suspend fun pushCloudSnapshot(
     householdId: String,
-    coMemberUids: List<String>,
+    @Suppress("UNUSED_PARAMETER") coMemberUids: List<String>,
     snapshot: RolesAndParentingSnapshot
-  ): Result<Unit> = withContext(Dispatchers.IO) {
-    val uid = Firebase.auth.currentUser?.uid
-    if (uid.isNullOrBlank() || householdId.isBlank()) {
-      return@withContext Result.success(Unit)
-    }
-    try {
-      val json = adapter.toJson(snapshot)
-      if (json.length > 750_000) {
-        Log.w(TAG, "Roles & Parenting snapshot JSON exceeds safe cloud threshold (${json.length} chars)")
-        return@withContext Result.success(Unit)
-      }
-      val allUids = (listOf(uid) + coMemberUids).distinct().take(10)
-      val docRef = firestore
-        .collection("households")
-        .document(householdId)
-        .collection("workspace")
-        .document(CLOUD_DOC_ID)
-
-      val existing = suspendRunCatching { docRef.get().await() }.getOrNull()
-      if (existing != null && existing.exists()) {
-        docRef.update(
-          mapOf(
-            "memberUids" to allUids,
-            "snapshotJson" to json,
-            "updatedAtMillis" to snapshot.updatedAtMillis,
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        ).await()
-      } else {
-        docRef.set(
-          mapOf(
-            "userId" to uid,
-            "householdId" to householdId,
-            "memberUids" to allUids,
-            "snapshotJson" to json,
-            "updatedAtMillis" to snapshot.updatedAtMillis,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-          )
-        ).await()
-      }
-      Result.success(Unit)
-    } catch (ce: CancellationException) {
-      throw ce
-    } catch (e: Exception) {
-      Log.w(TAG, "Cloud sync for roles & parenting skipped: ${e.message}")
-      Result.failure(e)
-    }
+  ): Result<Unit> = SupabaseDomainWorkspaceHelper.pushSnapshot(
+    context = appContext,
+    explicitHouseholdId = householdId,
+    domainKey = CLOUD_DOC_ID,
+    snapshotJson = adapter.toJson(snapshot),
+    updatedAtMillis = snapshot.updatedAtMillis
+  ) { client, token, hid ->
+    client.upsertRows(token, "role_charters", "household_id,id", SupabaseDomainSyncMapper.buildRoleCharterRows(hid, snapshot))
+    client.upsertRows(token, "pre_birth_checklist", "household_id,id", SupabaseDomainSyncMapper.buildPreBirthChecklistRows(hid, snapshot))
+    client.upsertRows(token, "pre_birth_budget", "household_id,id", SupabaseDomainSyncMapper.buildPreBirthBudgetRows(hid, snapshot))
+    client.upsertRows(token, "family_core_values", "household_id,id", SupabaseDomainSyncMapper.buildCoreValuesRows(hid, snapshot))
+    client.upsertRows(token, "child_training_milestones", "household_id,id", SupabaseDomainSyncMapper.buildTrainingMilestoneRows(hid, snapshot))
   }
 
-  fun observeCloudSnapshot(householdId: String): Flow<RolesAndParentingSnapshot?> {
-    if (householdId.isBlank() || Firebase.auth.currentUser == null) {
-      return flow { emit(null) }
-    }
-    val docRef = firestore
-      .collection("households")
-      .document(householdId)
-      .collection("workspace")
-      .document(CLOUD_DOC_ID)
-
-    return docRef.snapshots().map { doc ->
-      if (!doc.exists()) return@map null
-      val json = doc.getString("snapshotJson") ?: return@map null
-      runCatching { adapter.fromJson(json) }.getOrNull()
-    }.catch { err ->
-      Log.w(TAG, "Cloud observer for roles & parenting ended: ${err.message}")
-      emit(null)
-    }
-  }
+  fun observeCloudSnapshot(householdId: String): Flow<RolesAndParentingSnapshot?> =
+    SupabaseDomainWorkspaceHelper.observeSnapshot(
+      context = appContext,
+      explicitHouseholdId = householdId,
+      domainKey = CLOUD_DOC_ID,
+      watchedTables = setOf("role_charters", "pre_birth_checklist", "pre_birth_budget", "family_core_values", "child_training_milestones"),
+      decode = { json -> adapter.fromJson(json) }
+    )
 
   companion object {
     private const val TAG = "RolesParentingRepo"

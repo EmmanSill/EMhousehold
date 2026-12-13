@@ -15,6 +15,9 @@
     <cache-path
         name="library_prints"
         path="library_prints/" />
+    <cache-path
+        name="shared_apks"
+        path="shared_apks/" />
     <files-path
         name="files"
         path="." />

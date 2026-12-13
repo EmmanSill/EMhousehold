@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * WorkManager [CoroutineWorker] that drains the local Room `sync_queue` table directly
- * into Firebase Firestore via [FirestoreSyncEngine] (or uses [syncRunnerOverrideForTesting]
+ * into Supabase PostgreSQL via [SupabaseSyncEngine] (or uses [syncRunnerOverrideForTesting]
  * during isolated unit tests).
  *
  * Runs both immediately when network connectivity returns and periodically every 15 minutes
@@ -35,7 +35,7 @@ class SyncWorker(
       val summary = if (overrideRunner != null) {
         overrideRunner()
       } else {
-        FirestoreSyncEngine(applicationContext).drainQueueToFirestore()
+        SupabaseSyncEngine(applicationContext).drainQueueToSupabase()
       }
       if (summary.queueCleared && !summary.shouldRetry) {
         Result.success()

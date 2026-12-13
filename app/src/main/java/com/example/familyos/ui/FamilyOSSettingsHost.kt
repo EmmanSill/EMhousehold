@@ -119,6 +119,7 @@ fun FamilyOSSettingsHost(
     onOpenAdminResetDialog = onOpenAdminResetDialog,
     onOpenCollaborationHub = onOpenCollaborationHub,
     onOpenSyncCenter = { viewModel.openSubScreen(SubScreen.SYNC_CENTER) },
+    onOpenFamilyAppShare = { viewModel.openSubScreen(SubScreen.LAPTOP_DESKTOP_HUB) },
     onOpenPrintCenter = onOpenPrintCenter,
     onGoogleSignInClick = {
       scope.launch {

@@ -194,6 +194,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       ?: com.example.familyos.data.repository.FinanceRepository(application)
   internal val cloudHouseholdRepo by lazy { HouseholdFirestoreRepository(application) }
   internal val cloudWorkspaceSyncRepo by lazy { HouseholdWorkspaceSyncRepository(application) }
+  internal val supabaseSyncEngine by lazy {
+    (application as? com.example.FamilyOSApplication)?.supabaseSyncEngine
+      ?: com.example.familyos.data.sync.SupabaseSyncEngine(application)
+  }
+  internal val supabaseRealtimeManager by lazy {
+    com.example.familyos.data.remote.SupabaseRealtimeManager.getInstance(application)
+  }
+  internal val supabaseSessionStore by lazy {
+    com.example.familyos.data.remote.SupabaseSessionStore.getInstance(application)
+  }
+  internal val supabaseCloudClient by lazy {
+    com.example.familyos.data.remote.SupabaseCloudClient()
+  }
+  internal var supabaseRealtimeCollectorJob: Job? = null
+  internal var supabaseImmediatePushJob: Job? = null
+  internal var supabaseRealtimeStatusJob: Job? = null
   internal val firestoreSyncEngine by lazy { FirestoreSyncEngine(application) }
   internal val settingsStorageManager = SettingsStorageManager(application)
 
@@ -347,7 +363,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       onSaveMedicineCabinetItem = { item -> healthMedicineDelegate.saveCabinetItem(item) },
       onAdjustCabinetById = { id, delta -> healthMedicineDelegate.adjustCabinetQuantity(id, delta) },
       onTogglePreBirthItemById = { id -> rolesAndParentingDelegate.togglePreBirthChecklistItem(id) },
-      onStatusBanner = ::showBanner
+      onStatusBanner = ::showBanner,
+      onSupabaseHouseholdActivated = { hid, name, code ->
+        activateSupabasePrimaryHousehold(hid, name, code)
+      },
+      onSupabaseSignedOut = {
+        deactivateSupabasePrimaryHousehold()
+      }
     )
   }
 
@@ -1136,7 +1158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   val autoGenerateMealChoresEnabled: StateFlow<Boolean> = _autoGenerateMealChoresEnabled.asStateFlow()
 
   internal val _isSyncingNow = MutableStateFlow(false)
-  internal val _lastSyncedAtMillis = MutableStateFlow(firestoreSyncEngine.readLastSyncedAtMillis())
+  internal val _lastSyncedAtMillis = MutableStateFlow(supabaseSyncEngine.readLastSyncedAtMillis())
   internal val _lastSyncError = MutableStateFlow<String?>(null)
 
   internal val _syncDiagnostics = MutableStateFlow(SyncDiagnosticsState())
@@ -1832,6 +1854,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       } else if (readHasActiveLocalAccount()) {
         persistHasActiveLocalAccount(false)
       }
+      val initialSupabaseSession = supabaseSessionStore.currentSnapshot()
+      if (supabaseWebDelegate.isPrimarySupabaseConnected) {
+        activateSupabasePrimaryHousehold(
+          householdId = initialSupabaseSession.householdId,
+          householdName = initialSupabaseSession.householdName,
+          inviteCode = initialSupabaseSession.inviteCode
+        )
+      }
+    }
+    supabaseRealtimeStatusJob = viewModelScope.launch {
+      supabaseRealtimeManager.status.collect { rtStatus ->
+        if (supabaseWebDelegate.isPrimarySupabaseConnected) {
+          val code = supabaseSessionStore.currentSnapshot().inviteCode
+          _syncStatus.value = when (rtStatus) {
+            com.example.familyos.model.SupabaseRealtimeStatus.CONNECTED ->
+              if (code.isNotBlank()) "Supabase Realtime Live ($code)" else "Supabase Realtime Live"
+            com.example.familyos.model.SupabaseRealtimeStatus.CONNECTING ->
+              "Connecting to Supabase Realtime..."
+            com.example.familyos.model.SupabaseRealtimeStatus.RECONNECTING ->
+              "Reconnecting to Supabase Realtime..."
+            com.example.familyos.model.SupabaseRealtimeStatus.DISCONNECTED ->
+              if (isDeviceOnline.value) "Primary DB: Supabase PostgreSQL" else "Offline Mode • Local Room Ready"
+          }
+        }
+        refreshSyncDiagnostics()
+      }
     }
     viewModelScope.launch {
       isDeviceOnline.collect { online ->
@@ -1844,7 +1892,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           }
           refreshSyncDiagnostics()
         } else {
-          if (_authSessionState.value is AuthSessionState.SignedIn && activeCloudSyncContext() != null) {
+          if (supabaseWebDelegate.isPrimarySupabaseConnected) {
+            val hid = supabaseSessionStore.currentSnapshot().householdId
+            if (hid.isNotBlank()) {
+              supabaseRealtimeManager.connectForHousehold(hid)
+            }
             flushSyncQueueInternal(silent = true)
           } else if (_syncStatus.value.startsWith("Offline Mode")) {
             _syncStatus.value = "Local Room Ready (Online)"
@@ -2051,14 +2103,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   internal fun Firebase.authOrNull() = runCatching { Firebase.auth }.getOrNull()
 
   internal fun activeCloudSyncContext(): Pair<String, List<String>>? {
-    val user = Firebase.authOrNull()?.currentUser ?: return null
-    val docId = _householdDocId.value
-    if (docId.isBlank()) return null
-    val members = (_approvedMemberUids.value + user.uid).filter { it.isNotBlank() }.distinct()
-    return docId to members
+    if (supabaseWebDelegate.isPrimarySupabaseConnected) {
+      val session = supabaseSessionStore.currentSnapshot()
+      val members = (_approvedMemberUids.value + session.userId).filter { it.isNotBlank() }.distinct()
+      return session.householdId to members
+    }
+    return null
   }
 
   internal fun currentUidOrEmpty(): String {
+    val supaUid = supabaseSessionStore.currentSnapshot().userId
+    if (supaUid.isNotBlank()) return supaUid
     return ((_authSessionState.value as? AuthSessionState.SignedIn)?.uid
       ?: Firebase.authOrNull()?.currentUser?.uid).orEmpty()
   }
@@ -2154,6 +2209,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   internal fun syncWorkspaceSettingsToCloud(
     activitySummary: String = "Updated shared household settings"
   ) = performSyncWorkspaceSettingsToCloud(activitySummary)
+
+  internal fun activateSupabasePrimaryHousehold(
+    householdId: String,
+    householdName: String,
+    inviteCode: String
+  ) = performActivateSupabasePrimaryHousehold(householdId, householdName, inviteCode)
+
+  internal fun deactivateSupabasePrimaryHousehold() = performDeactivateSupabasePrimaryHousehold()
 
   internal fun startObservingPrivateFinance() = performStartObservingPrivateFinance()
 
@@ -2894,6 +2957,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   override fun onCleared() {
     super.onCleared()
+    supabaseRealtimeCollectorJob?.cancel()
+    supabaseImmediatePushJob?.cancel()
+    supabaseRealtimeStatusJob?.cancel()
     emergencyReadinessDelegate.onCleared()
     rolesAndParentingDelegate.onCleared()
     healthMedicineDelegate.onCleared()

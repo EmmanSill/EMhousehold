@@ -16,6 +16,7 @@ import androidx.work.WorkRequest
 import com.example.familyos.data.local.AppDatabase
 import com.example.familyos.data.repository.MealPlanningRepository
 import com.example.familyos.data.sync.FirestoreSyncEngine
+import com.example.familyos.data.sync.SupabaseSyncEngine
 import com.example.familyos.data.sync.SyncWorker
 import com.example.familyos.domain.suspendRunCatching
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,10 @@ class FamilyOSApplication : Application() {
 
   val financeRepository: com.example.familyos.data.repository.FinanceRepository by lazy {
     com.example.familyos.data.repository.FinanceRepository(database)
+  }
+
+  val supabaseSyncEngine: SupabaseSyncEngine by lazy {
+    SupabaseSyncEngine(this)
   }
 
   val firestoreSyncEngine: FirestoreSyncEngine by lazy {

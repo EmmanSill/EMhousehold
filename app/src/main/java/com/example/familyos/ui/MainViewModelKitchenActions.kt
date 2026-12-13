@@ -1371,6 +1371,21 @@ internal fun MainViewModel.performHandleScannedQrPayload(payload: String) {
       trimmed.startsWith("familyos://health", ignoreCase = true) -> {
         openHealthMedicineHub(); return@launch
       }
+      trimmed.startsWith("familyos://join", ignoreCase = true) -> {
+        val parsedUri = runCatching { android.net.Uri.parse(trimmed) }.getOrNull()
+        val rawCode = parsedUri?.getQueryParameter("code")
+          ?.takeIf { it.isNotBlank() }
+          ?: trimmed.substringAfter("familyos://join/", "").substringBefore("?").trim()
+        val cleanCode = rawCode.uppercase(java.util.Locale.US).filter { it.isLetterOrDigit() }.take(12)
+        if (cleanCode.isNotBlank()) {
+          supabaseWebDelegate.setPendingJoinInviteCode(cleanCode)
+          showBanner("Invite code $cleanCode loaded — sign in and tap Join Household!")
+        } else {
+          showBanner("Opened Family Invite & Sync Hub")
+        }
+        _activeSubScreen.value = SubScreen.LAPTOP_DESKTOP_HUB
+        return@launch
+      }
       trimmed.startsWith("familyos://laptop", ignoreCase = true) -> {
         _activeSubScreen.value = SubScreen.LAPTOP_DESKTOP_HUB
         showBanner("Opened Laptop & Web Companion Hub")

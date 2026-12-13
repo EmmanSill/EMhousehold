@@ -1,18 +1,20 @@
 package com.example.familyos.ui.delegates
 
 import android.app.Application
-import android.content.Context
 import android.net.Uri
-import android.util.Base64
 import com.example.familyos.data.remote.SupabaseAuthSession
 import com.example.familyos.data.remote.SupabaseCloudClient
 import com.example.familyos.data.remote.SupabaseDomainSyncMapper
+import com.example.familyos.data.remote.SupabaseMediaSyncManager
+import com.example.familyos.data.remote.SupabaseRealtimeManager
+import com.example.familyos.data.remote.SupabaseSessionStore
+import com.example.familyos.data.sync.SupabaseSyncEngine
 import com.example.familyos.domain.DesktopCsvExportDataset
+import com.example.familyos.domain.FamilyApkShareManager
 import com.example.familyos.domain.FamilyOSLocalWebServer
 import com.example.familyos.domain.HouseholdDataExportEngine
 import com.example.familyos.domain.LocalWebServerBridge
 import com.example.familyos.domain.suspendRunCatching
-import com.example.familyos.model.ChoreStatus
 import com.example.familyos.model.DoseLogStatus
 import com.example.familyos.model.EmergencyReadinessSnapshot
 import com.example.familyos.model.GroceryItem
@@ -73,42 +75,39 @@ class SupabaseAndWebServerDelegate(
   private val onSaveMedicineCabinetItem: (MedicineCabinetItem) -> Unit,
   private val onAdjustCabinetById: (String, Int) -> Unit,
   private val onTogglePreBirthItemById: (String) -> Unit,
-  private val onStatusBanner: (String) -> Unit
+  private val onStatusBanner: (String) -> Unit,
+  private val onSupabaseHouseholdActivated: (householdId: String, householdName: String, inviteCode: String) -> Unit = { _, _, _ -> },
+  private val onSupabaseSignedOut: () -> Unit = {}
 ) {
   companion object {
-    private const val PREFS_NAME = "familyos_supabase_cloud_prefs"
-    private const val KEY_ACCESS_TOKEN = "access_token"
-    private const val KEY_REFRESH_TOKEN = "refresh_token"
-    private const val KEY_USER_ID = "user_id"
-    private const val KEY_USER_EMAIL = "user_email"
-    private const val KEY_AUTH_PROVIDER = "auth_provider"
-    private const val KEY_HOUSEHOLD_ID = "household_id"
-    private const val KEY_HOUSEHOLD_NAME = "household_name"
-    private const val KEY_INVITE_CODE = "invite_code"
-    private const val KEY_IS_ADMIN = "is_admin"
     private const val MAX_UPLOAD_BYTES = 5 * 1024 * 1024
   }
 
-  private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  private val sessionStore = SupabaseSessionStore.getInstance(application)
+  private val realtimeManager = SupabaseRealtimeManager.getInstance(application)
+  private val mediaSyncManager = SupabaseMediaSyncManager.getInstance(application)
+  private val syncEngine = SupabaseSyncEngine(application)
   private val client = SupabaseCloudClient()
 
-  private var accessToken: String = prefs.getString(KEY_ACCESS_TOKEN, "").orEmpty()
-  private var refreshToken: String = prefs.getString(KEY_REFRESH_TOKEN, "").orEmpty()
+  private val initialSession = sessionStore.currentSnapshot()
 
   private val _supabaseState = MutableStateFlow(
     SupabaseCloudState(
       isPrimaryDatabaseActive = true,
       isConfigured = client.isConfigured(),
-      isSignedIn = accessToken.isNotBlank(),
-      authProviderLabel = prefs.getString(KEY_AUTH_PROVIDER, "").orEmpty(),
-      userEmail = prefs.getString(KEY_USER_EMAIL, "").orEmpty(),
-      userId = prefs.getString(KEY_USER_ID, "").orEmpty(),
-      householdId = prefs.getString(KEY_HOUSEHOLD_ID, "").orEmpty(),
-      householdName = prefs.getString(KEY_HOUSEHOLD_NAME, "").orEmpty(),
-      inviteCode = prefs.getString(KEY_INVITE_CODE, "").orEmpty(),
+      isSignedIn = initialSession.isSignedIn,
+      authProviderLabel = initialSession.authProviderLabel,
+      userEmail = initialSession.userEmail,
+      userId = initialSession.userId,
+      householdId = initialSession.householdId,
+      householdName = initialSession.householdName,
+      inviteCode = initialSession.inviteCode,
+      realtimeStatus = realtimeManager.status.value,
+      realtimeEventCount = realtimeManager.eventCount.value,
       syncStatusMessage = when {
         !client.isConfigured() -> "Add SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets"
-        accessToken.isNotBlank() -> "Primary Database: Supabase PostgreSQL Connected"
+        initialSession.hasActiveHousehold -> "Primary Database: Supabase PostgreSQL Connected"
+        initialSession.isSignedIn -> "Signed in — create or join a household to sync"
         else -> "Sign in with Google or Email to activate Supabase Primary Sync"
       }
     )
@@ -116,7 +115,7 @@ class SupabaseAndWebServerDelegate(
   val supabaseState: StateFlow<SupabaseCloudState> = _supabaseState.asStateFlow()
 
   val isPrimarySupabaseConnected: Boolean
-    get() = client.isConfigured() && accessToken.isNotBlank() && _supabaseState.value.householdId.isNotBlank()
+    get() = sessionStore.isReadyForSync(client)
 
   private val localWebServer = FamilyOSLocalWebServer(
     bridge = object : LocalWebServerBridge {
@@ -166,13 +165,42 @@ class SupabaseAndWebServerDelegate(
       }
       override fun adjustMedicineCabinet(id: String, delta: Int) = onAdjustCabinetById(id, delta)
       override fun togglePreBirthItem(id: String) = onTogglePreBirthItemById(id)
+      override fun activeInviteCode(): String = _supabaseState.value.inviteCode
+      override fun installedApkFile(): java.io.File? =
+        com.example.familyos.domain.FamilyApkShareManager.inspectInstalledApk(application).sourceFile
+      override fun appVersionLabel(): String =
+        com.example.familyos.domain.FamilyApkShareManager.inspectInstalledApk(application).versionName
     }
   )
 
   val localWebServerState: StateFlow<LocalWebServerState> = localWebServer.state
 
   init {
-    if (client.isConfigured() && accessToken.isNotBlank()) {
+    scope.launch {
+      realtimeManager.status.collect { rtStatus ->
+        _supabaseState.update { it.copy(realtimeStatus = rtStatus) }
+      }
+    }
+    scope.launch {
+      realtimeManager.eventCount.collect { count ->
+        _supabaseState.update { it.copy(realtimeEventCount = count) }
+      }
+    }
+    scope.launch {
+      mediaSyncManager.stats.collect { photoStats ->
+        _supabaseState.update {
+          it.copy(
+            photosUploadedCount = photoStats.uploadedCount,
+            photosCachedCount = photoStats.cachedCount,
+            isSyncingPhotos = photoStats.isSyncing
+          )
+        }
+      }
+    }
+    if (client.isConfigured() && initialSession.isSignedIn) {
+      if (initialSession.householdId.isNotBlank()) {
+        realtimeManager.connectForHousehold(initialSession.householdId)
+      }
       refreshHouseholds()
       runDeploymentVerification(silent = true)
     }
@@ -200,6 +228,90 @@ class SupabaseAndWebServerDelegate(
   fun regenerateLocalWebPin() {
     localWebServer.regeneratePin()
     onStatusBanner("Generated a fresh 6-digit Browser Access PIN.")
+  }
+
+  // ---------------------------------------------------------------------------
+  // Private Family APK Distribution & Automatic Photo Sync
+  // ---------------------------------------------------------------------------
+
+  fun setPendingJoinInviteCode(code: String) {
+    val clean = code.trim().uppercase(Locale.US).filter { it.isLetterOrDigit() }.take(12)
+    _supabaseState.update { it.copy(pendingJoinInviteCode = clean) }
+  }
+
+  fun clearPendingJoinInviteCode() {
+    _supabaseState.update { it.copy(pendingJoinInviteCode = "") }
+  }
+
+  fun shareInstalledApk() {
+    scope.launch {
+      _supabaseState.update { it.copy(isPreparingApkShare = true, errorMessage = null) }
+      FamilyApkShareManager.prepareShareableApkFile(application)
+        .onSuccess { apkFile ->
+          val launched = withContext(Dispatchers.Main) {
+            FamilyApkShareManager.launchApkShareSheet(
+              context = application,
+              apkFile = apkFile,
+              householdName = _supabaseState.value.householdName.ifBlank { printSnapshotProvider().householdName },
+              inviteCode = _supabaseState.value.inviteCode
+            )
+          }
+          _supabaseState.update { it.copy(isPreparingApkShare = false) }
+          launched.onSuccess {
+            onStatusBanner("Opened Share Sheet to send FamilyOS APK (${apkFile.name})")
+          }.onFailure { err ->
+            _supabaseState.update {
+              it.copy(errorMessage = err.message ?: "Could not open Share Sheet for FamilyOS APK.")
+            }
+          }
+        }
+        .onFailure { err ->
+          _supabaseState.update {
+            it.copy(
+              isPreparingApkShare = false,
+              errorMessage = err.message ?: "Could not prepare FamilyOS APK for sharing."
+            )
+          }
+        }
+    }
+  }
+
+  fun syncFamilyPhotosNow() {
+    scope.launch {
+      val token = ensureValidToken()
+      val householdId = _supabaseState.value.householdId
+      val userId = _supabaseState.value.userId
+      if (token.isNullOrBlank() || householdId.isBlank()) {
+        _supabaseState.update { it.copy(errorMessage = "Sign in and join a household to sync family photos.") }
+        return@launch
+      }
+      _supabaseState.update { it.copy(isSyncingPhotos = true, errorMessage = null) }
+      suspendRunCatching {
+        syncEngine.pushAllDomainMirrors(token, householdId, userId).getOrThrow()
+        val pull = syncEngine.pullAllFromSupabase(householdId)
+        if (!pull.errorMessage.isNullOrBlank()) {
+          error(pull.errorMessage)
+        }
+        pull.pulledCount
+      }.onSuccess { pulledCount ->
+        val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date())
+        val stats = mediaSyncManager.stats.value
+        _supabaseState.update {
+          it.copy(
+            isSyncingPhotos = false,
+            lastSyncedAtLabel = stamp,
+            photosUploadedCount = stats.uploadedCount,
+            photosCachedCount = stats.cachedCount,
+            syncStatusMessage = "Synced family data & photos (${stats.uploadedCount} uploaded, ${stats.cachedCount} cached)"
+          )
+        }
+        onStatusBanner("Synced $pulledCount records & family photos across devices!")
+      }.onFailure { err ->
+        _supabaseState.update {
+          it.copy(isSyncingPhotos = false, errorMessage = err.message ?: "Photo sync failed.")
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -275,15 +387,15 @@ class SupabaseAndWebServerDelegate(
   }
 
   fun signOut() {
-    accessToken = ""
-    refreshToken = ""
-    prefs.edit().clear().apply()
+    realtimeManager.disconnect()
+    sessionStore.clearSession()
     _supabaseState.value = SupabaseCloudState(
       isPrimaryDatabaseActive = true,
       isConfigured = client.isConfigured(),
       isSignedIn = false,
       syncStatusMessage = "Signed out of Supabase"
     )
+    onSupabaseSignedOut()
     onStatusBanner("Signed out of Supabase.")
   }
 
@@ -366,6 +478,9 @@ class SupabaseAndWebServerDelegate(
               syncStatusMessage = if (active != null) "Primary DB: ${active.name}" else "Create or join a household"
             )
           }
+          if (active != null) {
+            activateHouseholdRealtime(active)
+          }
         }
         .onFailure { err ->
           _supabaseState.update { it.copy(isLoading = false, errorMessage = err.message) }
@@ -394,6 +509,7 @@ class SupabaseAndWebServerDelegate(
             syncStatusMessage = "Created '${record.name}' (Code: ${record.inviteCode})"
           )
         }
+        activateHouseholdRealtime(record)
         onStatusBanner("Created Supabase household '${record.name}' (Invite: ${record.inviteCode})")
       }.onFailure { err ->
         _supabaseState.update { it.copy(isLoading = false, errorMessage = err.message) }
@@ -421,11 +537,14 @@ class SupabaseAndWebServerDelegate(
             householdId = record.id,
             householdName = record.name,
             inviteCode = record.inviteCode,
+            pendingJoinInviteCode = "",
             availableHouseholds = (st.availableHouseholds.filterNot { it.id == record.id } + record),
-            syncStatusMessage = "Joined '${record.name}'"
+            syncStatusMessage = "Joined '${record.name}' — syncing all household data & photos..."
           )
         }
-        onStatusBanner("Joined Supabase household '${record.name}'")
+        activateHouseholdRealtime(record)
+        onStatusBanner("Joined '${record.name}' — downloading all household data & photos...")
+        pullFromSupabase()
       }.onFailure { err ->
         _supabaseState.update { it.copy(isLoading = false, errorMessage = err.message) }
       }
@@ -442,6 +561,13 @@ class SupabaseAndWebServerDelegate(
         syncStatusMessage = "Active primary household: ${record.name}"
       )
     }
+    activateHouseholdRealtime(record)
+  }
+
+  private fun activateHouseholdRealtime(record: SupabaseHouseholdRecord) {
+    if (record.id.isBlank()) return
+    realtimeManager.connectForHousehold(record.id)
+    onSupabaseHouseholdActivated(record.id, record.name, record.inviteCode)
   }
 
   // ---------------------------------------------------------------------------
@@ -523,7 +649,7 @@ class SupabaseAndWebServerDelegate(
 
       val isAdmin = _supabaseState.value.availableHouseholds
         .firstOrNull { it.id == householdId }?.isAdmin
-        ?: prefs.getBoolean(KEY_IS_ADMIN, false)
+        ?: sessionStore.currentSnapshot().isAdmin
 
       _supabaseState.update {
         it.copy(
@@ -686,6 +812,14 @@ class SupabaseAndWebServerDelegate(
         markHub("lifestyle", SupabaseMigrationStatus.ERROR, 0, err.message ?: "Failed")
       }
 
+      // Also mirror lossless Room domain snapshots to `household_workspaces` for full cross-device hydration
+      suspendRunCatching {
+        syncEngine.pushAllDomainMirrors(token, householdId, userId).getOrThrow()
+      }.onFailure {
+        hadFailure = true
+      }
+
+      sessionStore.recordLastSyncedNow()
       val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date())
       _supabaseState.update {
         it.copy(
@@ -716,109 +850,76 @@ class SupabaseAndWebServerDelegate(
       _supabaseState.update { it.copy(isLoading = true, errorMessage = null) }
       var pulledTotal = 0
       suspendRunCatching {
-        val groceries = client.fetchTableRows(token, "groceries", householdId).getOrThrow()
-        for (i in 0 until groceries.length()) {
-          val row = groceries.optJSONObject(i) ?: continue
-          val id = row.optString("id")
-          if (id.isBlank()) continue
-          val parsedCategory = runCatching {
-            InventoryCategory.valueOf(row.optString("category", "PANTRY").uppercase(Locale.US))
-          }.getOrDefault(InventoryCategory.PANTRY)
-          onSaveGroceryItem(
-            GroceryItem(
-              id = id,
-              name = row.optString("name", "Item"),
-              category = parsedCategory,
-              quantity = row.optDouble("quantity", 1.0),
-              unit = row.optString("unit", "pcs"),
-              isPurchased = row.optBoolean("is_purchased", false),
-              isManual = true,
-              storageLocationName = row.optString("storage_location", "")
-            )
-          )
-          pulledTotal++
+        // 1) Pull all Room-backed domains losslessly (Kitchen, Chores, Suite, Finance, Productivity, Lifestyle)
+        val roomPull = syncEngine.pullAllFromSupabase(householdId)
+        if (!roomPull.errorMessage.isNullOrBlank()) {
+          error(roomPull.errorMessage)
         }
+        pulledTotal += roomPull.pulledCount
 
-        val chores = client.fetchTableRows(token, "chores", householdId).getOrThrow()
-        for (i in 0 until chores.length()) {
-          val row = chores.optJSONObject(i) ?: continue
-          if (row.optBoolean("is_deleted", false)) continue
-          val id = row.optString("id")
-          if (id.isBlank()) continue
-          val status = runCatching { ChoreStatus.valueOf(row.optString("status", "PENDING")) }
-            .getOrDefault(ChoreStatus.PENDING)
-          onSaveChore(
-            HouseholdChore(
-              id = id,
-              title = row.optString("title", "Chore"),
-              assignedMemberName = row.optString("assigned_member_name", ""),
-              dueDateString = row.optString("due_date", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())),
-              dueTime = row.optString("due_time", "19:00"),
-              points = row.optInt("points", 15),
-              status = status
-            )
-          )
-          pulledTotal++
-        }
-
-        val schedules = client.fetchTableRows(token, "health_schedules", householdId).getOrThrow()
-        for (i in 0 until schedules.length()) {
-          val row = schedules.optJSONObject(i) ?: continue
-          val id = row.optString("id")
-          if (id.isBlank()) continue
-          val timesArr = row.optJSONArray("reminder_times")
-          val times = buildList {
-            if (timesArr != null) {
-              for (t in 0 until timesArr.length()) {
-                val s = timesArr.optString(t)
-                if (s.isNotBlank()) add(s)
+        // 2) Also overlay normalized Health schedules & medicine cabinet tables
+        val schedules = client.fetchTableRows(token, "health_schedules", householdId).getOrNull()
+        if (schedules != null) {
+          for (i in 0 until schedules.length()) {
+            val row = schedules.optJSONObject(i) ?: continue
+            val id = row.optString("id")
+            if (id.isBlank()) continue
+            val timesArr = row.optJSONArray("reminder_times")
+            val times = buildList {
+              if (timesArr != null) {
+                for (t in 0 until timesArr.length()) {
+                  val s = timesArr.optString(t)
+                  if (s.isNotBlank()) add(s)
+                }
               }
-            }
-          }.ifEmpty { listOf("08:00") }
-          onSaveHealthSchedule(
-            MedicationReminderSchedule(
-              id = id,
-              memberId = row.optString("member_id", ""),
-              memberName = row.optString("member_name", "Family"),
-              name = row.optString("name", "Medication"),
-              kind = runCatching { MedicationItemKind.valueOf(row.optString("kind", "SUPPLEMENT")) }
-                .getOrDefault(MedicationItemKind.SUPPLEMENT),
-              dosage = row.optString("dosage", ""),
-              instructions = row.optString("instructions", ""),
-              purpose = row.optString("purpose", ""),
-              frequency = runCatching { MedicationFrequency.valueOf(row.optString("frequency", "DAILY")) }
-                .getOrDefault(MedicationFrequency.DAILY),
-              reminderTimes = times,
-              reminderEnabled = row.optBoolean("reminder_enabled", true),
-              active = row.optBoolean("active", true)
+            }.ifEmpty { listOf("08:00") }
+            onSaveHealthSchedule(
+              MedicationReminderSchedule(
+                id = id,
+                memberId = row.optString("member_id", ""),
+                memberName = row.optString("member_name", "Family"),
+                name = row.optString("name", "Medication"),
+                kind = runCatching { MedicationItemKind.valueOf(row.optString("kind", "SUPPLEMENT")) }
+                  .getOrDefault(MedicationItemKind.SUPPLEMENT),
+                dosage = row.optString("dosage", ""),
+                instructions = row.optString("instructions", ""),
+                purpose = row.optString("purpose", ""),
+                frequency = runCatching { MedicationFrequency.valueOf(row.optString("frequency", "DAILY")) }
+                  .getOrDefault(MedicationFrequency.DAILY),
+                reminderTimes = times,
+                reminderEnabled = row.optBoolean("reminder_enabled", true),
+                active = row.optBoolean("active", true)
+              )
             )
-          )
-          pulledTotal++
+            pulledTotal++
+          }
         }
 
-        val cabinet = client.fetchTableRows(token, "medicine_cabinet", householdId).getOrThrow()
-        for (i in 0 until cabinet.length()) {
-          val row = cabinet.optJSONObject(i) ?: continue
-          val id = row.optString("id")
-          if (id.isBlank()) continue
-          onSaveMedicineCabinetItem(
-            MedicineCabinetItem(
-              id = id,
-              name = row.optString("name", "Remedy"),
-              activeIngredientOrHerb = row.optString("active_ingredient", ""),
-              category = runCatching { MedicineCabinetCategory.valueOf(row.optString("category", "PAIN_FEVER")) }
-                .getOrDefault(MedicineCabinetCategory.PAIN_FEVER),
-              isAlternativeRemedy = row.optBoolean("is_alternative_remedy", false),
-              quantityOnHand = row.optInt("quantity_on_hand", 1),
-              unitLabel = row.optString("unit_label", "tablets"),
-              lowStockThreshold = row.optInt("low_stock_threshold", 4),
-              expiryDateIso = row.optString("expiry_date_iso", ""),
-              storageLocation = row.optString("storage_location", "Medicine Cabinet"),
-              ageAndSafetyNotes = row.optString("age_safety_notes", ""),
-              assignedMemberName = row.optString("assigned_member_name", "")
+        val cabinet = client.fetchTableRows(token, "medicine_cabinet", householdId).getOrNull()
+        if (cabinet != null) {
+          for (i in 0 until cabinet.length()) {
+            val row = cabinet.optJSONObject(i) ?: continue
+            val id = row.optString("id")
+            if (id.isBlank()) continue
+            onSaveMedicineCabinetItem(
+              MedicineCabinetItem(
+                id = id,
+                name = row.optString("name", "Remedy"),
+                activeIngredientOrHerb = row.optString("active_ingredient", ""),
+                category = runCatching { MedicineCabinetCategory.valueOf(row.optString("category", "PAIN_FEVER")) }
+                  .getOrDefault(MedicineCabinetCategory.PAIN_FEVER),
+                isAlternativeRemedy = row.optBoolean("is_alternative_remedy", false),
+                quantityOnHand = row.optInt("quantity_on_hand", 1),
+                unitLabel = row.optString("unit_label", "tablets"),
+                lowStockThreshold = row.optInt("low_stock_threshold", 4),
+                expiryDateIso = row.optString("expiry_date_iso", ""),
+                storageLocation = row.optString("storage_location", "Medicine Cabinet"),
+                ageAndSafetyNotes = row.optString("age_safety_notes", ""),
+                assignedMemberName = row.optString("assigned_member_name", "")
+              )
             )
-          )
-          pulledTotal++
+            pulledTotal++
+          }
         }
       }.onSuccess {
         val stamp = SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date())
@@ -829,7 +930,7 @@ class SupabaseAndWebServerDelegate(
             syncStatusMessage = "Pulled $pulledTotal records from Supabase ($stamp)"
           )
         }
-        onStatusBanner("Pulled $pulledTotal latest records from Supabase!")
+        onStatusBanner("Pulled $pulledTotal latest records from Supabase across all spaces!")
       }.onFailure { err ->
         _supabaseState.update { it.copy(isLoading = false, errorMessage = err.message) }
       }
@@ -915,53 +1016,18 @@ class SupabaseAndWebServerDelegate(
     }
   }
 
-  private suspend fun ensureValidToken(): String? {
-    if (accessToken.isNotBlank() && !isJwtExpiringSoon(accessToken)) {
-      return accessToken
-    }
-    if (refreshToken.isNotBlank()) {
-      val refreshed = client.refreshSession(refreshToken).getOrNull()
-      if (refreshed != null) {
-        saveSession(refreshed, _supabaseState.value.authProviderLabel.ifBlank { "Session" })
-        return refreshed.accessToken
-      }
-    }
-    return accessToken.takeIf { it.isNotBlank() }
-  }
-
-  private fun isJwtExpiringSoon(jwt: String): Boolean {
-    return runCatching {
-      val parts = jwt.split('.')
-      if (parts.size < 2) return false
-      val decoded = String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
-      val expSeconds = JSONObject(decoded).optLong("exp", 0L)
-      if (expSeconds <= 0L) false
-      else (expSeconds * 1000L) <= (System.currentTimeMillis() + 60_000L)
-    }.getOrDefault(false)
-  }
+  private suspend fun ensureValidToken(): String? = sessionStore.ensureValidAccessToken(client)
 
   private fun saveSession(session: SupabaseAuthSession, providerLabel: String) {
-    accessToken = session.accessToken
-    refreshToken = session.refreshToken
-    prefs.edit()
-      .putString(KEY_ACCESS_TOKEN, session.accessToken)
-      .putString(KEY_REFRESH_TOKEN, session.refreshToken)
-      .putString(KEY_USER_ID, session.userId)
-      .putString(KEY_USER_EMAIL, session.email)
-      .putString(KEY_AUTH_PROVIDER, providerLabel)
-      .apply()
+    sessionStore.saveAuthSession(session, providerLabel)
   }
 
   private fun saveHousehold(record: SupabaseHouseholdRecord) {
-    prefs.edit()
-      .putString(KEY_HOUSEHOLD_ID, record.id)
-      .putString(KEY_HOUSEHOLD_NAME, record.name)
-      .putString(KEY_INVITE_CODE, record.inviteCode)
-      .putBoolean(KEY_IS_ADMIN, record.isAdmin)
-      .apply()
+    sessionStore.saveActiveHousehold(record)
   }
 
   fun onCleared() {
     localWebServer.stop()
+    realtimeManager.disconnect()
   }
 }

@@ -1854,7 +1854,8 @@ fun FamilyOSApp(
                   onScanDatabaseHealth = { viewModel.refreshDatabaseHealth(showToast = true) },
                   onRepairDatabaseIntegrity = { viewModel.runDatabaseHealthScanAndRepair() },
                   onReplayStuckSyncOps = { viewModel.resetAndReplayStuckSyncOps() },
-                  onOpenHouseholdAdmin = { viewModel.openSubScreen(SubScreen.FAMILY_PROFILES) }
+                  onOpenHouseholdAdmin = { viewModel.openSubScreen(SubScreen.FAMILY_PROFILES) },
+                  onOpenFamilyAppShare = { viewModel.openSubScreen(SubScreen.LAPTOP_DESKTOP_HUB) }
                 )
               }
 

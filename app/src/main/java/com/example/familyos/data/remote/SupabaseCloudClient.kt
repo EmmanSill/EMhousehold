@@ -378,7 +378,7 @@ class SupabaseCloudClient {
   ): Result<JSONArray> = withContext(Dispatchers.IO) {
     suspendRunCatching {
       requireConfigured()
-      val safeTable = table.filter { it.isLetterOrDigit() || it == '_' }
+      val safeTable = sanitizeIdentifier(table)
       require(safeTable.isNotBlank()) { "Invalid Supabase table name." }
       val parsedBase = baseUrl.toHttpUrlOrNull() ?: error("Invalid Supabase URL")
       val url = parsedBase.newBuilder()
@@ -395,6 +395,145 @@ class SupabaseCloudClient {
       executeJsonArray(req)
     }
   }
+
+  suspend fun deleteRow(
+    accessToken: String,
+    table: String,
+    householdId: String,
+    id: String
+  ): Result<Unit> = deleteRowByColumn(
+    accessToken = accessToken,
+    table = table,
+    householdId = householdId,
+    columnName = "id",
+    columnValue = id
+  )
+
+  suspend fun deleteRowByColumn(
+    accessToken: String,
+    table: String,
+    householdId: String,
+    columnName: String,
+    columnValue: String
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    suspendRunCatching {
+      requireConfigured()
+      val safeTable = sanitizeIdentifier(table)
+      val safeCol = sanitizeIdentifier(columnName)
+      require(safeTable.isNotBlank() && safeCol.isNotBlank() && columnValue.isNotBlank()) {
+        "Invalid Supabase delete target."
+      }
+      val parsedBase = baseUrl.toHttpUrlOrNull() ?: error("Invalid Supabase URL")
+      val url = parsedBase.newBuilder()
+        .addPathSegments("rest/v1/$safeTable")
+        .addQueryParameter("household_id", "eq.$householdId")
+        .addQueryParameter(safeCol, "eq.$columnValue")
+        .build()
+      val req = Request.Builder()
+        .url(url)
+        .addHeader("apikey", anonKey)
+        .addHeader("Authorization", "Bearer $accessToken")
+        .addHeader("Prefer", "return=minimal")
+        .delete()
+        .build()
+      httpClient.newCall(req).execute().use { res ->
+        if (!res.isSuccessful && res.code != 404) {
+          val errBody = res.body?.string().orEmpty()
+          error(parseSupabaseError(res.code, errBody))
+        }
+      }
+    }
+  }
+
+  suspend fun fetchWorkspaceDomain(
+    accessToken: String,
+    householdId: String,
+    domainKey: String
+  ): Result<JSONObject?> = withContext(Dispatchers.IO) {
+    suspendRunCatching {
+      requireConfigured()
+      val parsedBase = baseUrl.toHttpUrlOrNull() ?: error("Invalid Supabase URL")
+      val url = parsedBase.newBuilder()
+        .addPathSegments("rest/v1/household_workspaces")
+        .addQueryParameter("household_id", "eq.$householdId")
+        .addQueryParameter("domain_key", "eq.$domainKey")
+        .addQueryParameter("select", "domain_key,payload,updated_at")
+        .addQueryParameter("limit", "1")
+        .build()
+      val req = Request.Builder()
+        .url(url)
+        .addHeader("apikey", anonKey)
+        .addHeader("Authorization", "Bearer $accessToken")
+        .get()
+        .build()
+      val arr = executeJsonArray(req)
+      if (arr.length() == 0) null else arr.optJSONObject(0)?.optJSONObject("payload")
+    }
+  }
+
+  suspend fun fetchAllWorkspaceDomains(
+    accessToken: String,
+    householdId: String
+  ): Result<Map<String, JSONObject>> = withContext(Dispatchers.IO) {
+    suspendRunCatching {
+      requireConfigured()
+      val arr = fetchTableRows(accessToken, "household_workspaces", householdId).getOrThrow()
+      buildMap {
+        for (i in 0 until arr.length()) {
+          val row = arr.optJSONObject(i) ?: continue
+          val key = row.optString("domain_key")
+          val payload = row.optJSONObject("payload")
+          if (key.isNotBlank() && payload != null) {
+            put(key, payload)
+          }
+        }
+      }
+    }
+  }
+
+  suspend fun publishActivityEvent(
+    accessToken: String,
+    householdId: String,
+    eventId: String,
+    category: String,
+    action: String,
+    actorName: String,
+    summary: String,
+    deepLink: String = ""
+  ): Result<Unit> {
+    val row = JSONObject()
+      .put("id", eventId)
+      .put("household_id", householdId)
+      .put("category", category)
+      .put("action", action)
+      .put("actor_name", actorName)
+      .put("summary", summary)
+      .put("deep_link", deepLink)
+    return upsertRows(
+      accessToken = accessToken,
+      table = "household_activity_events",
+      onConflict = "household_id,id",
+      rows = JSONArray().put(row)
+    ).map { Unit }
+  }
+
+  fun buildRealtimeWebSocketUrl(): String? {
+    if (!isConfigured()) return null
+    val parsed = baseUrl.toHttpUrlOrNull() ?: return null
+    val wsScheme = if (parsed.scheme.equals("https", ignoreCase = true)) "wss" else "ws"
+    val portSuffix = if ((wsScheme == "wss" && parsed.port == 443) || (wsScheme == "ws" && parsed.port == 80)) {
+      ""
+    } else {
+      ":${parsed.port}"
+    }
+    val encodedKey = java.net.URLEncoder.encode(anonKey, "UTF-8")
+    return "$wsScheme://${parsed.host}$portSuffix/realtime/v1/websocket?apikey=$encodedKey&vsn=1.0.0"
+  }
+
+  internal fun okHttpClient(): OkHttpClient = httpClient
+
+  private fun sanitizeIdentifier(raw: String): String =
+    raw.filter { it.isLetterOrDigit() || it == '_' }
 
   // ---------------------------------------------------------------------------
   // Private Household Photo Storage (`household-media`)

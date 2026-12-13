@@ -136,6 +136,7 @@ fun SettingsScreen(
   onOpenAdminResetDialog: (() -> Unit)? = null,
   onOpenCollaborationHub: () -> Unit,
   onOpenSyncCenter: () -> Unit = onOpenCollaborationHub,
+  onOpenFamilyAppShare: () -> Unit = {},
   onOpenPrintCenter: () -> Unit = {},
   onGoogleSignInClick: () -> Unit = onOpenCollaborationHub,
   onSwitchGoogleAccountClick: () -> Unit = onOpenCollaborationHub,
@@ -298,6 +299,12 @@ fun SettingsScreen(
             onOpenSignInScreen = onOpenSignInScreen,
             onRequestSignOut = onRequestSignOut,
             onRequestDeleteAccount = { showDeleteCloudConfirmDialog = true }
+          )
+
+          com.example.familyos.ui.components.FamilyShareEntryCard(
+            householdName = householdName,
+            inviteCode = householdInviteCode,
+            onOpenShareHub = onOpenFamilyAppShare
           )
 
           AppearanceAndCardSettingsPanel(

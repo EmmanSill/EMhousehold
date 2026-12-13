@@ -43,6 +43,9 @@ interface LocalWebServerBridge {
   fun logHealthDose(scheduleId: String, status: String)
   fun adjustMedicineCabinet(id: String, delta: Int)
   fun togglePreBirthItem(id: String)
+  fun activeInviteCode(): String = ""
+  fun installedApkFile(): java.io.File? = null
+  fun appVersionLabel(): String = "1.0"
 }
 
 /**
@@ -212,6 +215,74 @@ class FamilyOSLocalWebServer(
     if (method == "GET" && (path == "/" || path == "/index.html")) {
       val html = LocalWebAppHtmlRenderer.renderWebAppHtml(bridge.householdTitle())
       writeResponse(output, 200, "text/html; charset=utf-8", html)
+      return
+    }
+
+    if (method == "GET" && (path == "/install" || path == "/install/")) {
+      val suppliedPin = parseQueryParam(queryString, "pin").orEmpty().trim()
+      val pinPreAuthorized = suppliedPin.isNotBlank() && isValidPinConstantTime(suppliedPin)
+      val apkFile = bridge.installedApkFile()?.takeIf { it.exists() && it.isFile && it.canRead() }
+      val sizeMb = if (apkFile != null) String.format(Locale.US, "%.1f MB", apkFile.length() / (1024.0 * 1024.0)) else ""
+      val html = renderMobileInstallerHtml(
+        householdTitle = bridge.householdTitle(),
+        inviteCode = bridge.activeInviteCode(),
+        versionLabel = bridge.appVersionLabel(),
+        apkSizeMb = sizeMb,
+        apkAvailable = apkFile != null,
+        authorizedPin = if (pinPreAuthorized) suppliedPin else ""
+      )
+      markActivity("Opened Wi-Fi Family Installer page")
+      writeResponse(output, 200, "text/html; charset=utf-8", html)
+      return
+    }
+
+    if (method == "GET" && path == "/download/familyos.apk") {
+      val now = System.currentTimeMillis()
+      if (now < pinLockoutUntilMillis) {
+        val waitSec = ((pinLockoutUntilMillis - now) / 1000L).coerceAtLeast(1L)
+        writeResponse(
+          output,
+          429,
+          "text/plain; charset=utf-8",
+          "Too many failed PIN attempts. Try again in ${waitSec}s."
+        )
+        return
+      }
+      val authHeader = headers["authorization"].orEmpty()
+      val bearerToken = if (authHeader.startsWith("Bearer ", ignoreCase = true)) {
+        authHeader.substring(7).trim()
+      } else {
+        ""
+      }
+      val suppliedPin = parseQueryParam(queryString, "pin").orEmpty().trim()
+      val authorized = (bearerToken.isNotBlank() && activeTokens.contains(bearerToken)) ||
+        (suppliedPin.isNotBlank() && isValidPinConstantTime(suppliedPin))
+
+      if (!authorized) {
+        val attempts = failedPinAttempts.incrementAndGet()
+        if (attempts >= MAX_FAILED_PIN_ATTEMPTS) {
+          pinLockoutUntilMillis = System.currentTimeMillis() + PIN_LOCKOUT_MILLIS
+          failedPinAttempts.set(0)
+        }
+        writeResponse(output, 401, "text/plain; charset=utf-8", "Valid 6-digit Wi-Fi PIN required to download FamilyOS APK.")
+        return
+      }
+      failedPinAttempts.set(0)
+      pinLockoutUntilMillis = 0L
+
+      val apkFile = bridge.installedApkFile()?.takeIf { it.exists() && it.isFile && it.canRead() }
+      if (apkFile == null) {
+        writeResponse(output, 404, "text/plain; charset=utf-8", "FamilyOS APK file is unavailable on this host device.")
+        return
+      }
+
+      markActivity("Sending FamilyOS APK over Wi-Fi")
+      writeFileResponse(
+        output = output,
+        file = apkFile,
+        contentType = FamilyApkShareManager.APK_MIME_TYPE,
+        downloadFileName = "FamilyOS.apk"
+      )
       return
     }
 
@@ -432,6 +503,147 @@ class FamilyOSLocalWebServer(
     output.write(headerText.toByteArray(Charsets.US_ASCII))
     output.write(payload)
     output.flush()
+  }
+
+  private fun isValidPinConstantTime(submittedPin: String): Boolean {
+    return MessageDigest.isEqual(
+      submittedPin.toByteArray(Charsets.UTF_8),
+      currentPin.toByteArray(Charsets.UTF_8)
+    )
+  }
+
+  private fun writeFileResponse(
+    output: OutputStream,
+    file: java.io.File,
+    contentType: String,
+    downloadFileName: String
+  ) {
+    val safeName = downloadFileName.filter { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
+      .ifBlank { "FamilyOS.apk" }
+    val safeContentType = contentType.replace("\r", "").replace("\n", "")
+    val headerText = buildString {
+      append("HTTP/1.1 200 OK\r\n")
+      append("Content-Type: $safeContentType\r\n")
+      append("Content-Length: ${file.length()}\r\n")
+      append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
+      append("Cache-Control: no-store\r\n")
+      append("X-Content-Type-Options: nosniff\r\n")
+      append("X-Frame-Options: DENY\r\n")
+      append("Referrer-Policy: no-referrer\r\n")
+      append("Connection: close\r\n")
+      append("\r\n")
+    }
+    output.write(headerText.toByteArray(Charsets.US_ASCII))
+    file.inputStream().buffered(64 * 1024).use { input ->
+      val buffer = ByteArray(64 * 1024)
+      while (true) {
+        val read = input.read(buffer)
+        if (read <= 0) break
+        output.write(buffer, 0, read)
+      }
+    }
+    output.flush()
+  }
+
+  private fun escapeHtml(raw: String): String = raw
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
+
+  private fun renderMobileInstallerHtml(
+    householdTitle: String,
+    inviteCode: String,
+    versionLabel: String,
+    apkSizeMb: String,
+    apkAvailable: Boolean,
+    authorizedPin: String
+  ): String {
+    val safeHome = escapeHtml(householdTitle.ifBlank { "FamilyOS Home" })
+    val safeVersion = escapeHtml(versionLabel.ifBlank { "1.0" })
+    val safeSize = escapeHtml(apkSizeMb)
+    val cleanCode = inviteCode.trim().uppercase(Locale.US).filter { it.isLetterOrDigit() }
+    val safeCode = escapeHtml(cleanCode)
+    val downloadSection = when {
+      !apkAvailable -> """
+        <div class="alert">APK file could not be read from the host phone. Use the Share App button on the host phone instead.</div>
+      """.trimIndent()
+      authorizedPin.isNotBlank() -> """
+        <a class="btn-primary" href="/download/familyos.apk?pin=${escapeHtml(authorizedPin)}">Download FamilyOS (.apk)${if (safeSize.isNotBlank()) " &middot; $safeSize" else ""}</a>
+      """.trimIndent()
+      else -> """
+        <form action="/download/familyos.apk" method="GET" class="pin-form">
+          <label for="pin">Enter the 6-digit PIN shown on the host phone:</label>
+          <input id="pin" name="pin" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required />
+          <button type="submit" class="btn-primary">Download FamilyOS (.apk)${if (safeSize.isNotBlank()) " &middot; $safeSize" else ""}</button>
+        </form>
+      """.trimIndent()
+    }
+    val inviteSection = if (safeCode.isNotBlank()) {
+      """
+      <div class="card">
+        <div class="eyebrow">STEP 3 &middot; JOIN YOUR HOUSEHOLD</div>
+        <div class="code-box">$safeCode</div>
+        <p class="muted">After installing FamilyOS, open the app, create your personal email &amp; password login, and enter this Household Invite Code—or tap below:</p>
+        <a class="btn-secondary" href="familyos://join?code=$safeCode">Open FamilyOS &amp; Join Household</a>
+      </div>
+      """.trimIndent()
+    } else ""
+
+    return """
+      <!doctype html>
+      <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Install FamilyOS &middot; $safeHome</title>
+        <style>
+          body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#f8fafc;padding:20px;}
+          .wrap{max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:16px;}
+          .hero{background:linear-gradient(135deg,#1e1b4b,#312e81,#0f766e);border-radius:20px;padding:22px;box-shadow:0 12px 30px rgba(0,0,0,.35);}
+          .eyebrow{font-size:11px;font-weight:800;letter-spacing:.1em;color:#a5f3fc;text-transform:uppercase;margin-bottom:6px;}
+          h1{margin:0 0 8px 0;font-size:24px;}
+          .sub{margin:0;color:rgba(255,255,255,.88);font-size:14px;line-height:1.45;}
+          .card{background:#1e293b;border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:18px;}
+          .btn-primary{display:block;text-align:center;background:#10b981;color:#052e16;font-weight:800;text-decoration:none;padding:15px 18px;border-radius:14px;border:none;width:100%;box-sizing:border-box;font-size:16px;cursor:pointer;margin-top:8px;}
+          .btn-secondary{display:block;text-align:center;background:#312e81;color:#fff;font-weight:700;text-decoration:none;padding:13px 16px;border-radius:12px;font-size:15px;margin-top:10px;}
+          .pin-form{display:flex;flex-direction:column;gap:10px;}
+          .pin-form label{font-size:13px;color:#cbd5e1;}
+          .pin-form input{padding:12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff;font-size:18px;letter-spacing:.2em;text-align:center;}
+          .steps{margin:0;padding-left:20px;color:#e2e8f0;font-size:14px;line-height:1.6;}
+          .code-box{font-family:monospace;font-size:28px;font-weight:900;letter-spacing:.22em;text-align:center;background:#0f172a;border:1px dashed #38bdf8;border-radius:12px;padding:12px;margin:10px 0;color:#e0f2fe;}
+          .muted{color:#94a3b8;font-size:13px;line-height:1.45;margin:8px 0 0 0;}
+          .alert{background:#7f1d1d;color:#fecaca;padding:12px;border-radius:12px;font-size:13px;}
+          .footer-link{text-align:center;font-size:13px;color:#94a3b8;}
+          .footer-link a{color:#7dd3fc;}
+        </style>
+      </head>
+      <body>
+        <div class="wrap">
+          <div class="hero">
+            <div class="eyebrow">PRIVATE FAMILY INSTALLER &middot; v$safeVersion</div>
+            <h1>$safeHome</h1>
+            <p class="sub">Install FamilyOS directly over your home Wi-Fi—no Google Play Store needed. All recipes, schedules, finances, health records, and family photos stay automatically synced.</p>
+          </div>
+          <div class="card">
+            <div class="eyebrow">STEP 1 &middot; DOWNLOAD ANDROID APP</div>
+            $downloadSection
+          </div>
+          <div class="card">
+            <div class="eyebrow">STEP 2 &middot; INSTALL ON ANDROID</div>
+            <ol class="steps">
+              <li>Open the downloaded <strong>FamilyOS.apk</strong> file from your browser notification.</li>
+              <li>If Android asks, tap <strong>Settings &rarr; Allow from this source</strong>, then tap <strong>Install</strong>.</li>
+              <li>Open FamilyOS and sign up with your own email &amp; password.</li>
+            </ol>
+          </div>
+          $inviteSection
+          <div class="footer-link">Want to browse on a laptop instead? <a href="/">Open Laptop Web Dashboard</a></div>
+        </div>
+      </body>
+      </html>
+    """.trimIndent()
   }
 
   private fun readAsciiLine(input: BufferedInputStream): String? {
