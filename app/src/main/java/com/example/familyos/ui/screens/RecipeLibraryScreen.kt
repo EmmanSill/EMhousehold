@@ -507,7 +507,7 @@ fun RecipeLibraryScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                       .weight(1f)
-                      .heightIn(min = 42.dp)
+                      .heightIn(min = 48.dp)
                       .testTag("btn_open_board_card_template")
                   ) {
                     Icon(
@@ -518,7 +518,7 @@ fun RecipeLibraryScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                      text = if (metrics.isCompactNarrow) "A4 Cards" else "Print A4 Cards",
+                      text = if (metrics.isCompactNarrow) "Card / Page" else "Print Card / Page",
                       style = MaterialTheme.typography.labelMedium.copy(
                         color = com.example.ui.theme.moodHeroOnAccent(),
                         fontWeight = FontWeight.Bold

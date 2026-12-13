@@ -505,6 +505,109 @@ object RecipeCardPrinter {
   }
 
   /**
+   * Prints a single illustrated Portrait A4 Recipe Book Page PDF for ONLY the selected [recipe],
+   * including its dish photo, culinary summary, ingredient measurements table, and cooking steps.
+   */
+  fun printSingleRecipeBookPagePdf(
+    context: Context,
+    recipe: Recipe,
+    monogram: String = "E&M"
+  ) {
+    val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    val brandPrefix = AppBrandingController.getCachedBranding(context).effectiveAppName
+      .replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').ifBlank { "FamilyOS" }
+    val safeTitle = recipe.title
+      .replace(Regex("[^A-Za-z0-9]+"), "_")
+      .trim('_')
+      .take(40)
+      .ifBlank { "Recipe" }
+    val jobName = "${brandPrefix}_Recipe_Page_${safeTitle}_A4_PDF"
+    val attributes = PrintAttributes.Builder()
+      .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asPortrait())
+      .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+      .build()
+
+    val adapter = object : PrintDocumentAdapter() {
+      private var pdfDocument: PrintedPdfDocument? = null
+
+      override fun onLayout(
+        oldAttributes: PrintAttributes?,
+        newAttributes: PrintAttributes,
+        cancellationSignal: CancellationSignal?,
+        callback: LayoutResultCallback,
+        extras: Bundle?
+      ) {
+        val portraitA4Attrs = PrintAttributes.Builder()
+          .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asPortrait())
+          .setColorMode(newAttributes.colorMode)
+          .setResolution(newAttributes.resolution ?: PrintAttributes.Resolution("a4", "A4", 300, 300))
+          .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+          .build()
+        if (cancellationSignal?.isCanceled == true) {
+          pdfDocument?.close()
+          pdfDocument = null
+          callback.onLayoutCancelled()
+          return
+        }
+        pdfDocument = PrintedPdfDocument(context, portraitA4Attrs)
+        val info = PrintDocumentInfo.Builder("$jobName.pdf")
+          .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+          .setPageCount(1)
+          .build()
+        callback.onLayoutFinished(info, true)
+      }
+
+      override fun onWrite(
+        pages: Array<out PageRange>?,
+        destination: ParcelFileDescriptor,
+        cancellationSignal: CancellationSignal?,
+        callback: WriteResultCallback
+      ) {
+        val doc = pdfDocument ?: return
+        try {
+          if (cancellationSignal?.isCanceled == true) {
+            callback.onWriteCancelled()
+            return
+          }
+          val page = doc.startPage(0)
+          val pageBmp = renderRecipeBookFullPageBitmap(
+            context = context,
+            recipe = recipe,
+            recipeIndex = 1,
+            totalRecipes = 1,
+            monogram = monogram,
+            width = 1240,
+            height = 1754
+          )
+          try {
+            val c = page.canvas
+            c.drawBitmap(
+              pageBmp,
+              null,
+              RectF(0f, 0f, c.width.toFloat(), c.height.toFloat()),
+              Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+          } finally {
+            if (!pageBmp.isRecycled) pageBmp.recycle()
+            doc.finishPage(page)
+          }
+          FileOutputStream(destination.fileDescriptor).use { out ->
+            doc.writeTo(out)
+          }
+          callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+        } catch (e: Exception) {
+          callback.onWriteFailed(e.message)
+        } finally {
+          doc.close()
+          pdfDocument = null
+        }
+      }
+    }
+
+    printManager.print(jobName, adapter, attributes)
+  }
+
+  /**
    * Draws up to 24 (4 cols x 6 rows) Recipe Cards on a Portrait A4 canvas where each card
    * is scaled to exact physical 47.6 x 47.6 mm relative to the 210 x 297 mm Portrait A4 page.
    * Uses a minimal 4.2 mm top margin so there is no excess top whitespace above the cards.
@@ -599,8 +702,9 @@ object RecipeCardPrinter {
   }
 
   /**
-   * Renders a full Portrait A4 Recipe Book Page (1240 x 1754 px) for a single recipe,
-   * with full-width Ingredient Measurements table & Step-by-Step Cooking Instructions (book only, no cards).
+   * Renders an illustrated Portrait A4 Recipe Book Page (1240 x 1754 px) for a single recipe,
+   * showcasing the recipe's dish photo alongside culinary highlights, a full-width Ingredient
+   * Measurements table, and multi-line wrapped Step-by-Step Cooking Instructions.
    */
   fun renderRecipeBookFullPageBitmap(
     context: Context,
@@ -616,26 +720,30 @@ object RecipeCardPrinter {
     canvas.drawColor(Color.WHITE)
 
     val margin = 36f
-    // Top Cookbook Banner (tight top margin at 24f)
+    val contentWidth = width - margin * 2f
+
+    // 1. Top Editorial Cookbook Banner (compact height so photo + recipe content breathe)
+    val bannerTop = 24f
+    val bannerBottom = 148f
     val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#1F4649")
       style = Paint.Style.FILL
     }
-    canvas.drawRoundRect(RectF(margin, 24f, width - margin, 178f), 16f, 16f, headerPaint)
+    canvas.drawRoundRect(RectF(margin, bannerTop, width - margin, bannerBottom), 16f, 16f, headerPaint)
 
     val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#F5A623")
-      textSize = 19f
+      textSize = 18f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.WHITE
-      textSize = 38f
+      textSize = 36f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#D5E1E2")
-      textSize = 20f
+      textSize = 18f
     }
 
     val branding = AppBrandingController.getCachedBranding(context)
@@ -647,39 +755,214 @@ object RecipeCardPrinter {
           AppBrandingController.drawBrandHeaderEmblem(
             canvas = canvas,
             logoBitmap = logoBmp,
-            cx = margin + 62f,
-            cy = 101f,
-            radius = 44f
+            cx = margin + 58f,
+            cy = (bannerTop + bannerBottom) / 2f,
+            radius = 38f
           )
-          headerTextX = margin + 124f
+          headerTextX = margin + 114f
         } finally {
           if (!logoBmp.isRecycled) logoBmp.recycle()
         }
       }
     }
 
+    val pageLabel = if (totalRecipes <= 1) {
+      "RECIPE BOOK PAGE"
+    } else {
+      "RECIPE BOOK • RECIPE #$recipeIndex OF $totalRecipes"
+    }
     canvas.drawText(
-      "${branding.effectiveAppName.uppercase(java.util.Locale.US)} RECIPE BOOK • RECIPE #$recipeIndex OF $totalRecipes • ${recipe.category.displayName.uppercase()}",
+      "${branding.effectiveAppName.uppercase(java.util.Locale.US)} $pageLabel • ${recipe.category.displayName.uppercase(java.util.Locale.US)}",
       headerTextX,
-      64f,
+      bannerTop + 34f,
       badgePaint
     )
-    canvas.drawText(recipe.title, headerTextX, 114f, titlePaint)
+
+    // Auto-fit title if very long so it never overflows the banner
+    val maxTitleW = (width - margin - 24f) - headerTextX
+    while (titlePaint.measureText(recipe.title) > maxTitleW && titlePaint.textSize > 22f) {
+      titlePaint.textSize -= 2f
+    }
+    canvas.drawText(recipe.title, headerTextX, bannerTop + 82f, titlePaint)
+
+    val authorPart = recipe.createdByName.takeIf { it.isNotBlank() }?.let { "  •  By $it" }.orEmpty()
+    val monogramPart = monogram.takeIf { it.isNotBlank() }?.let { "  •  $it Kitchen" }.orEmpty()
     canvas.drawText(
-      "Prep: ${recipe.prepTimeMinutes}m  |  Cook: ${recipe.cookTimeMinutes}m  |  Total: ${recipe.prepTimeMinutes + recipe.cookTimeMinutes}m  |  Servings: ${recipe.servings}  |  ${recipe.calories} kcal  |  Est. Cost: ${UnitConverter.formatPrice(recipe.estimatedCostCents)}",
+      "Difficulty: ${recipe.difficulty.ifBlank { "Medium" }}  •  Est. Cost: ${UnitConverter.formatPrice(recipe.estimatedCostCents)}$authorPart$monogramPart",
       headerTextX,
-      154f,
+      bannerTop + 112f,
       subPaint
     )
 
-    // Full-Width Ingredient Measurements Table (Book Page Only — no embedded cut-out cards)
-    val contentWidth = width - margin * 2
-    val sectionTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#0F172A")
-      textSize = 25f
+    // 2. Editorial Photo & Culinary Summary Split Showcase
+    val showcaseTop = bannerBottom + 18f
+    val showcaseH = 276f
+    val showcaseBottom = showcaseTop + showcaseH
+    val photoW = 414f // Clean 3:2 framing
+    val photoRect = RectF(margin, showcaseTop, margin + photoW, showcaseBottom)
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#CBD5E1")
+      style = Paint.Style.STROKE
+      strokeWidth = 1.6f
+    }
+
+    // Dish Photo Frame (center-cropped, rounded corners, matte border)
+    val photoMattePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#F1F5F9")
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(photoRect, 16f, 16f, photoMattePaint)
+
+    val dishPhotoBmp = FoodPhotoProvider.loadRecipePhotoForBookPdf(
+      context = context,
+      recipe = recipe,
+      targetWidthPx = 560,
+      targetHeightPx = 374
+    )
+    try {
+      canvas.save()
+      val clipPath = Path().apply {
+        addRoundRect(photoRect, 16f, 16f, Path.Direction.CW)
+      }
+      canvas.clipPath(clipPath)
+      canvas.drawBitmap(
+        dishPhotoBmp,
+        null,
+        photoRect,
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+      )
+      // Subtle bottom scrim + category pill on photo corner
+      val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+          0f, showcaseBottom - 68f, 0f, showcaseBottom,
+          intArrayOf(Color.TRANSPARENT, Color.argb(150, 15, 23, 42)),
+          null,
+          Shader.TileMode.CLAMP
+        )
+      }
+      canvas.drawRect(RectF(photoRect.left, showcaseBottom - 68f, photoRect.right, showcaseBottom), scrimPaint)
+      val photoTagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 15f
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      }
+      canvas.drawText(
+        recipe.category.displayName.uppercase(java.util.Locale.US),
+        photoRect.left + 16f,
+        showcaseBottom - 16f,
+        photoTagPaint
+      )
+      canvas.restore()
+    } finally {
+      if (!dishPhotoBmp.isRecycled) dishPhotoBmp.recycle()
+    }
+    canvas.drawRoundRect(photoRect, 16f, 16f, borderPaint)
+
+    // Right-Side Culinary Highlights Panel
+    val summaryLeft = photoRect.right + 18f
+    val summaryRect = RectF(summaryLeft, showcaseTop, width - margin, showcaseBottom)
+    val summaryBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#F8FAFC")
+      style = Paint.Style.FILL
+    }
+    canvas.drawRoundRect(summaryRect, 16f, 16f, summaryBgPaint)
+    canvas.drawRoundRect(summaryRect, 16f, 16f, borderPaint)
+
+    val summaryLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#1F4649")
+      textSize = 17f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
-    canvas.drawText("Exact Ingredient Measurements (${recipe.servings} Servings)", margin, 224f, sectionTitlePaint)
+    val summaryDescPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#334155")
+      textSize = 18f
+    }
+    val summaryPad = 18f
+    val summaryInnerW = summaryRect.width() - summaryPad * 2f
+    canvas.drawText("AT A GLANCE", summaryLeft + summaryPad, showcaseTop + 30f, summaryLabelPaint)
+
+    val descSource = recipe.description.trim().ifBlank {
+      "A family kitchen favorite — ${recipe.ingredients.size} ingredients and ${recipe.instructions.size} simple steps."
+    }
+    val descLines = wrapTextLines(descSource, summaryDescPaint, summaryInnerW, maxLines = 3)
+    var descY = showcaseTop + 56f
+    descLines.forEach { line ->
+      canvas.drawText(line, summaryLeft + summaryPad, descY, summaryDescPaint)
+      descY += 24f
+    }
+
+    // 4 Crisp Metric Stat Boxes (Prep / Cook / Total / Servings)
+    val statTop = showcaseTop + 136f
+    val statH = 62f
+    val statGap = 10f
+    val statW = (summaryInnerW - statGap * 3f) / 4f
+    val statBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      style = Paint.Style.FILL
+    }
+    val statValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#1F4649")
+      textSize = 20f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      textAlign = Paint.Align.CENTER
+    }
+    val statCapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#64748B")
+      textSize = 13f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      textAlign = Paint.Align.CENTER
+    }
+    val statEntries = listOf(
+      "PREP" to "${recipe.prepTimeMinutes}m",
+      "COOK" to "${recipe.cookTimeMinutes}m",
+      "TOTAL" to "${recipe.prepTimeMinutes + recipe.cookTimeMinutes}m",
+      "SERVINGS" to "${recipe.servings}"
+    )
+    statEntries.forEachIndexed { idx, (label, value) ->
+      val bx = summaryLeft + summaryPad + idx * (statW + statGap)
+      val bRect = RectF(bx, statTop, bx + statW, statTop + statH)
+      canvas.drawRoundRect(bRect, 10f, 10f, statBoxPaint)
+      canvas.drawRoundRect(bRect, 10f, 10f, borderPaint)
+      canvas.drawText(value, bRect.centerX(), statTop + 30f, statValPaint)
+      canvas.drawText(label, bRect.centerX(), statTop + 50f, statCapPaint)
+    }
+
+    // Per-Serving Nutrition Strip inside Summary Card
+    val nutTop = statTop + statH + 14f
+    val nutRect = RectF(summaryLeft + summaryPad, nutTop, summaryRect.right - summaryPad, showcaseBottom - 16f)
+    val nutBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#ECFDF5")
+      style = Paint.Style.FILL
+    }
+    val nutBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#A7F3D0")
+      style = Paint.Style.STROKE
+      strokeWidth = 1.4f
+    }
+    val nutTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#065F46")
+      textSize = 15f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      textAlign = Paint.Align.CENTER
+    }
+    canvas.drawRoundRect(nutRect, 10f, 10f, nutBgPaint)
+    canvas.drawRoundRect(nutRect, 10f, 10f, nutBorderPaint)
+    canvas.drawText(
+      "${recipe.calories} kcal  •  Protein ${recipe.proteinGrams}g  •  Carbs ${recipe.carbsGrams}g  •  Fat ${recipe.fatGrams}g  •  Fiber ${recipe.fiberGrams}g",
+      nutRect.centerX(),
+      nutRect.centerY() + 5f,
+      nutTextPaint
+    )
+
+    // 3. Full-Width Ingredient Measurements Table
+    val sectionTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#0F172A")
+      textSize = 23f
+      typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+    val ingTitleY = showcaseBottom + 38f
+    canvas.drawText("Exact Ingredient Measurements (${recipe.servings} Servings)", margin, ingTitleY, sectionTitlePaint)
 
     val ingHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#0F172A")
@@ -687,61 +970,80 @@ object RecipeCardPrinter {
     }
     val ingHeaderTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.WHITE
-      textSize = 18f
+      textSize = 17f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
-    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#CBD5E1")
-      style = Paint.Style.STROKE
-      strokeWidth = 1.6f
+    val altRowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.parseColor("#F8FAFC")
+      style = Paint.Style.FILL
     }
     val ingBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#0F172A")
-      textSize = 19f
+      textSize = 18f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     val ingAmountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#059669")
-      textSize = 19f
+      textSize = 18f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     val ingNotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#475569")
-      textSize = 17f
+      textSize = 16f
     }
 
-    val tableTop = 244f
-    val thH = 42f
+    val tableTop = ingTitleY + 14f
+    val thH = 38f
     canvas.drawRect(RectF(margin, tableTop, margin + contentWidth, tableTop + thH), ingHeaderPaint)
-    canvas.drawText("Ingredient", margin + 14f, tableTop + 28f, ingHeaderTextPaint)
-    canvas.drawText("Exact Measurement", margin + contentWidth * 0.45f, tableTop + 28f, ingHeaderTextPaint)
-    canvas.drawText("Prep Notes", margin + contentWidth * 0.72f, tableTop + 28f, ingHeaderTextPaint)
+    canvas.drawText("Ingredient", margin + 14f, tableTop + 25f, ingHeaderTextPaint)
+    canvas.drawText("Exact Measurement", margin + contentWidth * 0.46f, tableTop + 25f, ingHeaderTextPaint)
+    canvas.drawText("Prep Notes", margin + contentWidth * 0.72f, tableTop + 25f, ingHeaderTextPaint)
 
-    val rowH = 44f
+    // Dynamically adjust row height so even larger ingredient lists leave generous room for instructions
+    val rowH = when {
+      recipe.ingredients.size <= 7 -> 40f
+      recipe.ingredients.size <= 11 -> 35f
+      else -> 31f
+    }
+    if (rowH <= 32f) {
+      ingBoldPaint.textSize = 16f
+      ingAmountPaint.textSize = 16f
+      ingNotePaint.textSize = 15f
+    }
+    val maxIngBottom = height - 420f
+    var drawnIngredients = 0
     recipe.ingredients.forEachIndexed { idx, ing ->
       val rTop = tableTop + thH + idx * rowH
       val rBot = rTop + rowH
-      canvas.drawRect(RectF(margin, rTop, margin + contentWidth, rBot), borderPaint)
-      canvas.drawText("☐ ${ing.name}", margin + 12f, rTop + 29f, ingBoldPaint)
-      canvas.drawText(
-        "${UnitConverter.formatQuantity(ing.amount)} ${ing.unit}",
-        margin + contentWidth * 0.45f,
-        rTop + 29f,
-        ingAmountPaint
-      )
-      canvas.drawText(
-        ing.notes.ifBlank { "Standard" },
-        margin + contentWidth * 0.72f,
-        rTop + 29f,
-        ingNotePaint
-      )
+      if (rBot <= maxIngBottom) {
+        val rowRect = RectF(margin, rTop, margin + contentWidth, rBot)
+        if (idx % 2 == 1) {
+          canvas.drawRect(rowRect, altRowPaint)
+        }
+        canvas.drawRect(rowRect, borderPaint)
+        val textBaseline = rTop + (rowH * 0.67f)
+        canvas.drawText("☐ ${ing.name.take(38)}", margin + 12f, textBaseline, ingBoldPaint)
+        canvas.drawText(
+          "${UnitConverter.formatQuantity(ing.amount)} ${ing.unit}".take(22),
+          margin + contentWidth * 0.46f,
+          textBaseline,
+          ingAmountPaint
+        )
+        canvas.drawText(
+          ing.notes.ifBlank { "Standard" }.take(28),
+          margin + contentWidth * 0.72f,
+          textBaseline,
+          ingNotePaint
+        )
+        drawnIngredients++
+      }
     }
 
-    // Step-by-Step Instructions Section
-    val stepsStartTop = tableTop + thH + recipe.ingredients.size * rowH + 40f
+    // 4. Step-by-Step Instructions Section (Full multi-line wrapping)
+    val stepsStartTop = tableTop + thH + drawnIngredients * rowH + 36f
     canvas.drawText("Step-by-Step Cooking Instructions & Measurements", margin, stepsStartTop, sectionTitlePaint)
 
-    var curY = stepsStartTop + 20f
+    var curY = stepsStartTop + 16f
     val stepBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#F8FAFC")
       style = Paint.Style.FILL
@@ -752,58 +1054,113 @@ object RecipeCardPrinter {
     }
     val stepNumTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.WHITE
-      textSize = 20f
+      textSize = 19f
       typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
       textAlign = Paint.Align.CENTER
     }
     val stepBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#1E293B")
-      textSize = 20f
+      textSize = 19f
     }
 
+    val hasNotes = recipe.notes.isNotBlank()
+    val reservedFooterSpace = if (hasNotes) 142f else 72f
+    val stepTextMaxW = contentWidth - 92f
+    val stepLineH = 26f
+
     recipe.instructions.forEachIndexed { sIdx, instruction ->
-      val boxH = 100f
-      if (curY + boxH < height - 110f) {
+      val wrappedLines = wrapTextLines(instruction.trim(), stepBodyPaint, stepTextMaxW, maxLines = 4)
+      val boxH = (wrappedLines.size * stepLineH + 28f).coerceAtLeast(62f)
+      if (curY + boxH < height - reservedFooterSpace) {
         val boxRect = RectF(margin, curY, width - margin, curY + boxH)
         canvas.drawRoundRect(boxRect, 12f, 12f, stepBoxPaint)
         canvas.drawRoundRect(boxRect, 12f, 12f, borderPaint)
 
-        val cx = margin + 36f
+        val cx = margin + 34f
         val cy = curY + boxH / 2f
-        canvas.drawCircle(cx, cy, 20f, stepNumCirclePaint)
+        canvas.drawCircle(cx, cy, 18f, stepNumCirclePaint)
         canvas.drawText("${sIdx + 1}", cx, cy + 7f, stepNumTextPaint)
 
-        val words = instruction.split(" ")
-        var line1 = ""
-        var line2 = ""
-        for (w in words) {
-          val candidate = if (line1.isEmpty()) w else "$line1 $w"
-          if (stepBodyPaint.measureText(candidate) < (width - margin * 2 - 96f) && line2.isEmpty()) {
-            line1 = candidate
-          } else {
-            line2 = if (line2.isEmpty()) w else "$line2 $w"
-          }
+        val totalTextH = wrappedLines.size * stepLineH
+        var textY = curY + (boxH - totalTextH) / 2f + 19f
+        wrappedLines.forEach { line ->
+          canvas.drawText(line, margin + 68f, textY, stepBodyPaint)
+          textY += stepLineH
         }
-        canvas.drawText(line1, margin + 72f, curY + 40f, stepBodyPaint)
-        if (line2.isNotEmpty()) {
-          canvas.drawText(line2.take(85), margin + 72f, curY + 70f, stepBodyPaint)
-        }
-        curY += boxH + 12f
+        curY += boxH + 10f
       }
+    }
+
+    // Optional Chef's Notes Box when present and space allows
+    if (hasNotes && curY + 62f < height - 64f) {
+      val noteRect = RectF(margin, height - 134f, width - margin, height - 64f)
+      val noteFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FEFCE8")
+        style = Paint.Style.FILL
+      }
+      val noteStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FDE047")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+      }
+      val noteTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#854D0E")
+        textSize = 15f
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+      }
+      val noteBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#422006")
+        textSize = 17f
+      }
+      canvas.drawRoundRect(noteRect, 12f, 12f, noteFill)
+      canvas.drawRoundRect(noteRect, 12f, 12f, noteStroke)
+      canvas.drawText("CHEF'S NOTE", margin + 16f, noteRect.top + 24f, noteTitlePaint)
+      val noteLine = wrapTextLines(recipe.notes.trim(), noteBodyPaint, contentWidth - 32f, maxLines = 1).firstOrNull().orEmpty()
+      canvas.drawText(noteLine, margin + 16f, noteRect.top + 52f, noteBodyPaint)
     }
 
     val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       color = Color.parseColor("#64748B")
-      textSize = 18f
+      textSize = 16f
     }
     canvas.drawText(
-      "Nutrition per serving: ${recipe.calories} kcal • Protein ${recipe.proteinGrams}g • Carbs ${recipe.carbsGrams}g • Fat ${recipe.fatGrams}g • Fiber ${recipe.fiberGrams}g   |   Local Room DB + App-to-App Online Sync",
+      "${branding.effectiveAppName} Illustrated Recipe Book  •  ${recipe.title}  •  ${recipe.calories} kcal/serving",
       margin,
-      height - 36f,
+      height - 30f,
       footerPaint
     )
 
     return bmp
+  }
+
+  private fun wrapTextLines(
+    text: String,
+    paint: Paint,
+    maxWidthPx: Float,
+    maxLines: Int = 4
+  ): List<String> {
+    if (text.isBlank()) return emptyList()
+    val words = text.split(Regex("\\s+"))
+    val lines = mutableListOf<String>()
+    var current = ""
+    for (word in words) {
+      val candidate = if (current.isEmpty()) word else "$current $word"
+      if (paint.measureText(candidate) <= maxWidthPx || current.isEmpty()) {
+        current = candidate
+      } else {
+        lines.add(current)
+        if (lines.size >= maxLines) {
+          val lastIdx = lines.lastIndex
+          lines[lastIdx] = lines[lastIdx].trimEnd('.', ',', ';', ' ') + "…"
+          return lines
+        }
+        current = word
+      }
+    }
+    if (current.isNotEmpty() && lines.size < maxLines) {
+      lines.add(current)
+    }
+    return lines
   }
 
   private fun safeParseColor(hex: String, fallbackHex: String): Int {
@@ -1065,45 +1422,39 @@ object RecipeCardPrinter {
       canvas.drawRoundRect(frameRect, 36f, 36f, whitePaint)
     }
 
-    val exactDishBmp = RecipeMediaPipeline.decodeRecipePhotoBitmap(
+    val dishBmp = FoodPhotoProvider.loadRecipePhotoForBookPdf(
       context = context,
-      photoUri = recipe.photoUri,
-      syncedPhotoData = recipe.syncedPhotoData,
-      maxEdgePx = 700
+      recipe = recipe,
+      targetWidthPx = 640,
+      targetHeightPx = 640
     )
-    val dishBmp = exactDishBmp ?: run {
-      val drawableRes = FoodPhotoProvider.getRecipeDrawableRes(recipe.title) ?: FoodPhotoProvider.DRAWABLE_LEMON_CHICKEN
-      FoodPhotoProvider.decodeSampledResourceBitmap(context.resources, drawableRes, 600, 600)
-    }
-    if (dishBmp != null) {
-      try {
-        canvas.save()
-        val clipPath = Path().apply {
-          if (cardStyle.layoutStyle == com.example.familyos.model.CardLayoutStyle.CLASSIC_CIRCULAR) {
-            addCircle(circleCx, circleCy, circleR, Path.Direction.CW)
-          } else {
-            addRoundRect(
-              RectF(circleCx - circleR, circleCy - circleR, circleCx + circleR, circleCy + circleR),
-              30f,
-              30f,
-              Path.Direction.CW
-            )
-          }
+    try {
+      canvas.save()
+      val clipPath = Path().apply {
+        if (cardStyle.layoutStyle == com.example.familyos.model.CardLayoutStyle.CLASSIC_CIRCULAR) {
+          addCircle(circleCx, circleCy, circleR, Path.Direction.CW)
+        } else {
+          addRoundRect(
+            RectF(circleCx - circleR, circleCy - circleR, circleCx + circleR, circleCy + circleR),
+            30f,
+            30f,
+            Path.Direction.CW
+          )
         }
-        canvas.clipPath(clipPath)
-        val srcScale = maxOf((circleR * 2f) / dishBmp.width, (circleR * 2f) / dishBmp.height)
-        val dw = dishBmp.width * srcScale
-        val dh = dishBmp.height * srcScale
-        canvas.drawBitmap(
-          dishBmp,
-          null,
-          RectF(circleCx - dw / 2f, circleCy - dh / 2f, circleCx + dw / 2f, circleCy + dh / 2f),
-          Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        )
-        canvas.restore()
-      } finally {
-        if (!dishBmp.isRecycled) dishBmp.recycle()
       }
+      canvas.clipPath(clipPath)
+      val srcScale = maxOf((circleR * 2f) / dishBmp.width, (circleR * 2f) / dishBmp.height)
+      val dw = dishBmp.width * srcScale
+      val dh = dishBmp.height * srcScale
+      canvas.drawBitmap(
+        dishBmp,
+        null,
+        RectF(circleCx - dw / 2f, circleCy - dh / 2f, circleCx + dw / 2f, circleCy + dh / 2f),
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+      )
+      canvas.restore()
+    } finally {
+      if (!dishBmp.isRecycled) dishBmp.recycle()
     }
 
     val peelPath = Path().apply {

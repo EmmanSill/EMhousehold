@@ -723,7 +723,8 @@ fun PrintableRecipeCardDialog(
   onDismiss: () -> Unit,
   onOpenRecipeOverview: (Recipe) -> Unit,
   onStartCookingInstructions: (Recipe) -> Unit,
-  onSaveRecipeCardStyle: ((Recipe, com.example.familyos.model.MealBoardCardStyle) -> Unit)? = null
+  onSaveRecipeCardStyle: ((Recipe, com.example.familyos.model.MealBoardCardStyle) -> Unit)? = null,
+  initialPreviewMode: Int = 0
 ) {
   val context = LocalContext.current
   var selectedRecipe by remember { mutableStateOf(initialRecipe) }
@@ -733,9 +734,10 @@ fun PrintableRecipeCardDialog(
   var showCustomizeFields by remember { mutableStateOf(false) }
   var showCardDesignerStudio by remember { mutableStateOf(false) }
   var scannedBanner by remember { mutableStateOf<String?>(null) }
-  // 0 = Single 47.6x47.6mm Card, 1 = Portrait A4 Sheet (47.6x47.6mm Grid), 2 = Recipe Book PDF Page
-  var previewLayoutMode by remember { mutableStateOf(0) }
-  var tileAllRecipesOnA4 by remember { mutableStateOf(true) }
+  // 0 = 1 Recipe Card (47.6x47.6mm), 1 = Portrait A4 Multi-Card Sheet, 2 = Illustrated Recipe Book Page
+  var previewLayoutMode by remember { mutableStateOf(initialPreviewMode) }
+  // Default to Single Recipe scope (1 Card or 1 Recipe Page); users with multiple recipes can switch to All Recipes
+  var printAllRecipesScope by remember { mutableStateOf(false) }
 
   val updatedAllRecipes = remember(allRecipes, selectedRecipe) {
     allRecipes.map { if (it.id == selectedRecipe.id) selectedRecipe else it }
@@ -774,13 +776,13 @@ fun PrintableRecipeCardDialog(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Portrait A4 Card & Recipe Book Printer",
+            text = "Recipe Card & Book Page Printer",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
           )
           Text(
-            text = "Portrait A4 (210 × 297 mm) • Card Size: 47.6 × 47.6 mm • Custom Card Colors",
+            text = "Print 1 Recipe Card (47.6×47.6 mm) or 1 Illustrated Recipe Page with Photo",
             style = MaterialTheme.typography.labelSmall.copy(
               color = MaterialTheme.colorScheme.primary,
               fontWeight = FontWeight.Bold,
@@ -805,67 +807,80 @@ fun PrintableRecipeCardDialog(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
-        Button(
-          onClick = {
-            RecipeCardPrinter.printRecipeCard(
-              context = context,
-              recipe = selectedRecipe,
-              monogram = monogram,
-              fillInDetails = fillInDetails,
-              customNote = customNote,
-              allRecipesForSheet = availableUniqueRecipes,
-              tileFullSheet = tileAllRecipesOnA4
-            )
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .testTag("btn_print_recipe_card_pdf"),
-          shape = RoundedCornerShape(12.dp),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.SanctuaryForest)
-        ) {
-          Icon(Icons.Default.Print, contentDescription = null, tint = com.example.ui.theme.SanctuaryCreamInk, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = if (tileAllRecipesOnA4) {
-              "Print Portrait A4 Cards (${availableUniqueRecipes.size} Unique)"
-            } else {
-              "Print Single A4 Card (${selectedRecipe.title})"
-            },
-            style = MaterialTheme.typography.labelLarge.copy(
-              color = com.example.ui.theme.SanctuaryCreamInk,
-              fontWeight = FontWeight.Bold
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-        }
-
+        val isMultiScope = printAllRecipesScope && availableUniqueRecipes.size > 1
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
           Button(
             onClick = {
-              RecipeCardPrinter.printWholeRecipeBookPdf(
+              RecipeCardPrinter.printRecipeCard(
                 context = context,
-                recipes = availableUniqueRecipes,
-                monogram = monogram
+                recipe = selectedRecipe,
+                monogram = monogram,
+                fillInDetails = fillInDetails,
+                customNote = customNote,
+                allRecipesForSheet = availableUniqueRecipes,
+                tileFullSheet = isMultiScope
               )
             },
             modifier = Modifier
               .weight(1f)
               .heightIn(min = 48.dp)
+              .testTag("btn_print_recipe_card_pdf"),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.SanctuaryForest)
+          ) {
+            Icon(Icons.Default.Print, contentDescription = null, tint = com.example.ui.theme.SanctuaryCreamInk, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+              text = if (isMultiScope) {
+                "Print All Cards (${availableUniqueRecipes.size})"
+              } else {
+                "Print 1 Recipe Card"
+              },
+              style = MaterialTheme.typography.labelMedium.copy(
+                color = com.example.ui.theme.SanctuaryCreamInk,
+                fontWeight = FontWeight.ExtraBold
+              ),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+
+          Button(
+            onClick = {
+              if (isMultiScope) {
+                RecipeCardPrinter.printWholeRecipeBookPdf(
+                  context = context,
+                  recipes = availableUniqueRecipes,
+                  monogram = monogram
+                )
+              } else {
+                RecipeCardPrinter.printSingleRecipeBookPagePdf(
+                  context = context,
+                  recipe = selectedRecipe,
+                  monogram = monogram
+                )
+              }
+            },
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp)
               .testTag("btn_print_whole_recipe_book_pdf"),
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.SanctuaryGold)
           ) {
             Icon(Icons.Default.Print, contentDescription = null, tint = com.example.ui.theme.SanctuaryForestDeep, modifier = Modifier.size(15.dp))
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
-              text = "Print Recipe Book PDF",
+              text = if (isMultiScope) {
+                "Print Full Book (${availableUniqueRecipes.size})"
+              } else {
+                "Print 1 Recipe Page"
+              },
               style = MaterialTheme.typography.labelMedium.copy(
                 color = com.example.ui.theme.SanctuaryForestDeep,
                 fontWeight = FontWeight.ExtraBold
@@ -874,48 +889,49 @@ fun PrintableRecipeCardDialog(
               overflow = TextOverflow.Ellipsis
             )
           }
+        }
 
-          OutlinedButton(
-            onClick = {
-              val activeBrandName = AppBrandingController.getCachedBranding(context).effectiveAppName
-              val recipeLink = RecipeCardPrinter.buildRecipeQrPayload(selectedRecipe)
-              val instructionsLink = RecipeCardPrinter.buildInstructionsQrPayload(selectedRecipe)
-              val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(
-                  Intent.EXTRA_SUBJECT,
-                  "$activeBrandName QR Recipe Card: ${selectedRecipe.title}"
-                )
-                putExtra(
-                  Intent.EXTRA_TEXT,
-                  "$activeBrandName Connected Recipe Book — ${selectedRecipe.title}\n\n" +
-                    "Scan/Open Recipe Overview:\n$recipeLink\n\n" +
-                    "Scan/Open Step-by-Step Instructions & Measurements:\n$instructionsLink"
-                )
+        OutlinedButton(
+          onClick = {
+            val activeBrandName = AppBrandingController.getCachedBranding(context).effectiveAppName
+            val recipeLink = RecipeCardPrinter.buildRecipeQrPayload(selectedRecipe)
+            val instructionsLink = RecipeCardPrinter.buildInstructionsQrPayload(selectedRecipe)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+              type = "text/plain"
+              putExtra(
+                Intent.EXTRA_SUBJECT,
+                "$activeBrandName QR Recipe Card: ${selectedRecipe.title}"
+              )
+              putExtra(
+                Intent.EXTRA_TEXT,
+                "$activeBrandName Connected Recipe Book — ${selectedRecipe.title}\n\n" +
+                  "Scan/Open Recipe Overview:\n$recipeLink\n\n" +
+                  "Scan/Open Step-by-Step Instructions & Measurements:\n$instructionsLink"
+              )
+            }
+            runCatching {
+              val chooser = Intent.createChooser(shareIntent, "Share Recipe QR App-to-App").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
               }
-              runCatching {
-                val chooser = Intent.createChooser(shareIntent, "Share Recipe QR App-to-App").apply {
-                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(chooser)
-              }
-            },
-            modifier = Modifier
-              .heightIn(min = 48.dp)
-              .testTag("btn_share_recipe_qr_app_to_app"),
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-          ) {
-            Icon(Icons.Default.Share, contentDescription = "Share App-to-App", modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Share Online", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-          }
+              context.startActivity(chooser)
+            }
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .testTag("btn_share_recipe_qr_app_to_app"),
+          shape = RoundedCornerShape(10.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+        ) {
+          Icon(Icons.Default.Share, contentDescription = "Share App-to-App", modifier = Modifier.size(14.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Share Recipe QR Online", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
       }
     }
   ) {
 
-        // Print Format / Preview Mode Switcher (horizontally scrollable, single-line)
+        // Print Format / Preview Mode Switcher: clear choice between 1 Recipe Card & 1 Recipe Page
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -926,21 +942,47 @@ fun PrintableRecipeCardDialog(
           FilterChip(
             selected = previewLayoutMode == 0,
             onClick = { previewLayoutMode = 0 },
-            label = { Text("47.6×47.6mm Card", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-            modifier = Modifier.height(30.dp).testTag("mode_single_47mm_card")
-          )
-          FilterChip(
-            selected = previewLayoutMode == 1,
-            onClick = { previewLayoutMode = 1 },
-            label = { Text("Portrait A4 Sheet", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-            modifier = Modifier.height(30.dp).testTag("mode_portrait_a4_sheet")
+            label = { Text("1 Recipe Card", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+            modifier = Modifier.heightIn(min = 34.dp).testTag("mode_single_47mm_card")
           )
           FilterChip(
             selected = previewLayoutMode == 2,
             onClick = { previewLayoutMode = 2 },
-            label = { Text("Recipe Book PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
-            modifier = Modifier.height(30.dp).testTag("mode_recipe_book_pdf")
+            label = { Text("1 Recipe Page", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+            modifier = Modifier.heightIn(min = 34.dp).testTag("mode_recipe_book_pdf")
           )
+          if (availableUniqueRecipes.size > 1) {
+            FilterChip(
+              selected = previewLayoutMode == 1,
+              onClick = { previewLayoutMode = 1 },
+              label = { Text("A4 Card Sheet", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+              modifier = Modifier.heightIn(min = 34.dp).testTag("mode_portrait_a4_sheet")
+            )
+          }
+        }
+
+        // Scope Switcher when multiple recipes exist: This Recipe Only vs All Recipes
+        if (availableUniqueRecipes.size > 1) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            FilterChip(
+              selected = !printAllRecipesScope,
+              onClick = { printAllRecipesScope = false },
+              label = { Text("This Recipe Only (1 Card / 1 Page)", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+              modifier = Modifier.heightIn(min = 32.dp).testTag("scope_single_recipe")
+            )
+            FilterChip(
+              selected = printAllRecipesScope,
+              onClick = { printAllRecipesScope = true },
+              label = { Text("All ${availableUniqueRecipes.size} Recipes (Sheet / Book)", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) },
+              modifier = Modifier.heightIn(min = 32.dp).testTag("scope_all_recipes")
+            )
+          }
         }
 
         Spacer(modifier = Modifier.height(3.dp))
@@ -1041,7 +1083,7 @@ fun PrintableRecipeCardDialog(
 
           1 -> {
             // Portrait A4 (210 x 297 mm) Cut-Out Grid Sheet Preview showing ONLY actual available unique recipes (no duplicates)
-            val cardsOnSheet = if (tileAllRecipesOnA4) {
+            val cardsOnSheet = if (printAllRecipesScope) {
               availableUniqueRecipes
             } else {
               listOf(selectedRecipe)
@@ -1177,8 +1219,9 @@ fun PrintableRecipeCardDialog(
           }
 
           else -> {
-            // Whole Recipe Book PDF Page Preview (Book Pages Only — no cut-out cards)
+            // Illustrated Recipe Book Page Preview (matches printed Portrait A4 page with Dish Photo)
             val headerColors = selectedRecipe.cardStyle.resolveColors(selectedRecipe.category)
+            val isMultiBook = printAllRecipesScope && availableUniqueRecipes.size > 1
             Card(
               modifier = Modifier
                 .fillMaxWidth()
@@ -1189,6 +1232,7 @@ fun PrintableRecipeCardDialog(
               elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
               Column(modifier = Modifier.padding(12.dp)) {
+                // 1. Branded Cookbook Header Banner
                 Box(
                   modifier = Modifier
                     .fillMaxWidth()
@@ -1198,7 +1242,11 @@ fun PrintableRecipeCardDialog(
                 ) {
                   Column {
                     Text(
-                      text = "RECIPE BOOK PDF (${availableUniqueRecipes.size} RECIPES • BOOK PAGES ONLY)",
+                      text = if (isMultiBook) {
+                        "ILLUSTRATED RECIPE BOOK (${availableUniqueRecipes.size} PHOTO PAGES)"
+                      } else {
+                        "1 ILLUSTRATED RECIPE PAGE • PORTRAIT A4 PDF"
+                      },
                       style = MaterialTheme.typography.labelSmall.copy(
                         color = Color(0xFFF5A623),
                         fontWeight = FontWeight.ExtraBold
@@ -1212,9 +1260,89 @@ fun PrintableRecipeCardDialog(
                       )
                     )
                     Text(
-                      text = "Prep: ${selectedRecipe.prepTimeMinutes}m • Cook: ${selectedRecipe.cookTimeMinutes}m • ${selectedRecipe.servings} Servings • ${selectedRecipe.calories} kcal",
+                      text = "${selectedRecipe.category.displayName} • ${selectedRecipe.difficulty} • Est. ${com.example.familyos.domain.UnitConverter.formatPrice(selectedRecipe.estimatedCostCents)}",
                       style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFD5E1E2))
                     )
+                  }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // 2. Editorial Dish Photo + At-a-Glance Highlights Split Row
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  verticalAlignment = Alignment.Top
+                ) {
+                  RecipePhoto(
+                    title = selectedRecipe.title,
+                    photoUri = selectedRecipe.photoUri,
+                    recipeId = selectedRecipe.id,
+                    photoFileName = selectedRecipe.photoFileName,
+                    photoSource = selectedRecipe.photoSource,
+                    syncedPhotoData = selectedRecipe.syncedPhotoData,
+                    categoryBadge = selectedRecipe.category.displayName,
+                    enableFullScreenOnClick = true,
+                    contentDescription = "Dish photo for ${selectedRecipe.title} on Recipe Book page",
+                    modifier = Modifier
+                      .weight(0.42f)
+                      .aspectRatio(1.45f)
+                      .clip(RoundedCornerShape(10.dp))
+                      .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                      .testTag("recipe_book_preview_photo")
+                  )
+
+                  Column(
+                    modifier = Modifier
+                      .weight(0.58f)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(Color(0xFFF8FAFC))
+                      .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                      .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                  ) {
+                    Text(
+                      text = "AT A GLANCE",
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color(0xFF1F4649),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.sp
+                      )
+                    )
+                    Text(
+                      text = selectedRecipe.description.ifBlank {
+                        "${selectedRecipe.ingredients.size} ingredients • ${selectedRecipe.instructions.size} cooking steps"
+                      },
+                      style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color(0xFF334155),
+                        fontSize = 10.sp
+                      ),
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                      text = "Prep ${selectedRecipe.prepTimeMinutes}m • Cook ${selectedRecipe.cookTimeMinutes}m • ${selectedRecipe.servings} srv",
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color(0xFF0F172A),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                      )
+                    )
+                    Surface(
+                      shape = RoundedCornerShape(6.dp),
+                      color = Color(0xFFECFDF5),
+                      border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
+                    ) {
+                      Text(
+                        text = "${selectedRecipe.calories} kcal • P ${selectedRecipe.proteinGrams}g • C ${selectedRecipe.carbsGrams}g • F ${selectedRecipe.fatGrams}g",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          color = Color(0xFF065F46),
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 9.sp
+                        ),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                      )
+                    }
                   }
                 }
 
@@ -1241,7 +1369,7 @@ fun PrintableRecipeCardDialog(
                       )
                     )
                     Text(
-                      text = "${ing.amount} ${ing.unit}",
+                      text = "${com.example.familyos.domain.UnitConverter.formatQuantity(ing.amount)} ${ing.unit}",
                       style = MaterialTheme.typography.bodySmall.copy(
                         color = com.example.ui.theme.SanctuaryForest,
                         fontWeight = FontWeight.Bold
@@ -1267,6 +1395,25 @@ fun PrintableRecipeCardDialog(
                     ),
                     modifier = Modifier.padding(vertical = 2.dp)
                   )
+                }
+
+                if (selectedRecipe.notes.isNotBlank()) {
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFFFEFCE8),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFDE047)),
+                    modifier = Modifier.fillMaxWidth()
+                  ) {
+                    Text(
+                      text = "Chef's Note: ${selectedRecipe.notes}",
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color(0xFF422006),
+                        fontSize = 10.sp
+                      ),
+                      modifier = Modifier.padding(8.dp)
+                    )
+                  }
                 }
               }
             }
@@ -1344,19 +1491,21 @@ fun PrintableRecipeCardDialog(
                 )
               }
 
-              FilterChip(
-                selected = tileAllRecipesOnA4,
-                onClick = { tileAllRecipesOnA4 = !tileAllRecipesOnA4 },
-                label = {
-                  Text(
-                    if (tileAllRecipesOnA4) "All Available (${availableUniqueRecipes.size}, No Duplicates)" else "Single Card on A4",
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    softWrap = false
-                  )
-                },
-                modifier = Modifier.height(30.dp)
-              )
+              if (availableUniqueRecipes.size > 1) {
+                FilterChip(
+                  selected = printAllRecipesScope,
+                  onClick = { printAllRecipesScope = !printAllRecipesScope },
+                  label = {
+                    Text(
+                      if (printAllRecipesScope) "All Available (${availableUniqueRecipes.size}, No Duplicates)" else "Single Recipe (1 Card / 1 Page)",
+                      fontSize = 11.sp,
+                      maxLines = 1,
+                      softWrap = false
+                    )
+                  },
+                  modifier = Modifier.height(30.dp)
+                )
+              }
             }
 
             if (showCustomizeFields) {

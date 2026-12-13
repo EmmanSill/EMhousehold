@@ -102,6 +102,7 @@ fun RecipeDetailScreen(
 ) {
   var scaledServings by remember { mutableIntStateOf(recipe.servings) }
   var showPrintCardDialog by remember { mutableStateOf(false) }
+  var initialPrintPreviewMode by remember { mutableIntStateOf(0) }
   var showCardDesignerDialog by remember { mutableStateOf(false) }
   var converterSeed by remember { mutableStateOf<Triple<Double, String, String>?>(null) }
   var currentRecipe by remember(recipe) { mutableStateOf(recipe) }
@@ -654,11 +655,11 @@ fun RecipeDetailScreen(
         ) {
           Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-              text = "Printable Kitchen Board Card",
+              text = "Printable Recipe Card & Book Page",
               style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
             )
             Text(
-              text = "47.6 × 47.6 mm • Theme: ${currentRecipe.cardStyle.preset.displayName} • Pattern: ${currentRecipe.cardStyle.patternStyle.displayName}",
+              text = "Print 1 Card (47.6 × 47.6 mm) or 1 Illustrated Recipe Page with Photo • Theme: ${currentRecipe.cardStyle.preset.displayName}",
               style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
             )
           }
@@ -676,20 +677,35 @@ fun RecipeDetailScreen(
                     currentRecipe.cardStyle.resolveColors(currentRecipe.category).primaryBgHex
                   )
                 ),
-                modifier = Modifier.testTag("btn_detail_card_designer")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("btn_detail_card_designer")
               ) {
                 Text("Edit Design & Color", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
               }
             }
             if (actorGovernance.canExportAndPrint()) {
               OutlinedButton(
-                onClick = { showPrintCardDialog = true },
+                onClick = {
+                  initialPrintPreviewMode = 0
+                  showPrintCardDialog = true
+                },
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag("open_print_studio_btn")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("open_print_studio_btn")
               ) {
                 Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Print", fontSize = 12.sp)
+                Text("Print 1 Card", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+              }
+              OutlinedButton(
+                onClick = {
+                  initialPrintPreviewMode = 2
+                  showPrintCardDialog = true
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("btn_detail_print_one_page")
+              ) {
+                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Print 1 Page", fontSize = 12.sp, fontWeight = FontWeight.Bold)
               }
             }
           }
@@ -700,7 +716,10 @@ fun RecipeDetailScreen(
           monogram = currentRecipe.cardStyle.monogram,
           fillInDetails = true,
           customNote = currentRecipe.notes,
-          onScanRecipeQr = { showPrintCardDialog = true },
+          onScanRecipeQr = {
+            initialPrintPreviewMode = 0
+            showPrintCardDialog = true
+          },
           onScanInstructionsQr = { onStartCooking(currentRecipe) }
         )
         Spacer(modifier = Modifier.height(24.dp))
@@ -723,7 +742,8 @@ fun RecipeDetailScreen(
             currentRecipe = updatedRec
             onSaveRecipe(updatedRec)
           }
-        }
+        },
+        initialPreviewMode = initialPrintPreviewMode
       )
     }
   }

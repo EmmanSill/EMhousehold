@@ -10,15 +10,22 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Looper
 import android.util.LruCache
 import androidx.compose.runtime.mutableStateMapOf
 import com.example.R
 import com.example.familyos.model.InventoryCategory
 import com.example.familyos.model.InventoryItem
+import com.example.familyos.model.Recipe
+import com.example.familyos.model.RecipeCategory
 import com.example.familyos.model.StorageLocation
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 object FoodPhotoProvider {
 
@@ -484,5 +491,202 @@ object FoodPhotoProvider {
     }
     c.drawText(label, sizePx / 2f, sizePx * 0.63f, tPaint)
     return bmp
+  }
+
+  /**
+   * Loads a crisp, center-cropped dish photo Bitmap for a Recipe Book A4 PDF page.
+   * Mirrors the on-screen RecipePhoto resolution priority so the printed book always matches
+   * what the family sees in the app:
+   * 1. Runtime custom photo override (`recipe_id:{id}` or `recipe:{title}`)
+   * 2. Recipe's exact local `file://` / `content://` / bare path or `syncedPhotoData`
+   * 3. Built-in HD culinary drawable matching the recipe title
+   * 4. Recipe's remote `https://` photo URL (safely fetched off main thread with short timeout)
+   * 5. Curated culinary photo URL or category-styled kitchen artwork fallback (never blank)
+   */
+  fun loadRecipePhotoForBookPdf(
+    context: Context,
+    recipe: Recipe,
+    targetWidthPx: Int = 560,
+    targetHeightPx: Int = 374
+  ): Bitmap {
+    val safeW = targetWidthPx.coerceAtLeast(120)
+    val safeH = targetHeightPx.coerceAtLeast(90)
+    val maxEdge = maxOf(safeW, safeH)
+
+    fun decodeFromSourceString(source: String): Bitmap? {
+      val clean = source.trim()
+      if (clean.isBlank()) return null
+      // Local file:// or content:// via RecipeMediaPipeline
+      if (clean.startsWith("file://") || clean.startsWith("content://")) {
+        RecipeMediaPipeline.decodeRecipePhotoBitmap(
+          context = context,
+          photoUri = clean,
+          syncedPhotoData = "",
+          maxEdgePx = maxEdge
+        )?.let { return it }
+      }
+      // Bare local file path
+      if (clean.startsWith("/")) {
+        val file = File(clean)
+        if (file.exists() && file.length() > 0L) {
+          runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val opts = BitmapFactory.Options().apply {
+              inSampleSize = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                calculateInSampleSize(bounds.outWidth, bounds.outHeight, safeW, safeH)
+              } else 1
+              inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+          }.getOrNull()?.let { return it }
+        }
+      }
+      // Remote HTTP(S) URL (never block or crash on main thread)
+      if (clean.startsWith("https://", ignoreCase = true) || clean.startsWith("http://", ignoreCase = true)) {
+        fetchRemoteBitmapSafely(clean, safeW, safeH)?.let { return it }
+      }
+      return null
+    }
+
+    // 1. Custom runtime override
+    val overrideUri = getCustomOverride("recipe_id:${recipe.id}")
+      ?: getCustomOverride("recipe:${recipe.title}")
+    if (!overrideUri.isNullOrBlank()) {
+      decodeFromSourceString(overrideUri)?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+
+    // 2. Exact recipe local file / content URI / materialized syncedPhotoData
+    val materialized = RecipeMediaPipeline.materializeSyncedPhotoIfNeeded(context, recipe)
+    if (materialized.photoUri.isNotBlank() &&
+      !materialized.photoUri.startsWith("http://", ignoreCase = true) &&
+      !materialized.photoUri.startsWith("https://", ignoreCase = true)
+    ) {
+      decodeFromSourceString(materialized.photoUri)?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+    if (materialized.syncedPhotoData.isNotBlank()) {
+      RecipeMediaPipeline.decodeRecipePhotoBitmap(
+        context = context,
+        photoUri = "",
+        syncedPhotoData = materialized.syncedPhotoData,
+        maxEdgePx = maxEdge
+      )?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+
+    // 3. Remote photoUri explicitly stored on recipe
+    if (materialized.photoUri.startsWith("https://", ignoreCase = true) ||
+      materialized.photoUri.startsWith("http://", ignoreCase = true)
+    ) {
+      decodeFromSourceString(materialized.photoUri)?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+
+    // 4. Built-in HD culinary drawable for known dishes
+    getRecipeDrawableRes(recipe.title)?.let { resId ->
+      decodeSampledResourceBitmap(context.resources, resId, safeW, safeH)?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+
+    // 5. Curated culinary remote photo fallback (matching on-screen RecipePhoto)
+    val curatedUrl = getFoodPhotoUrl(recipe.title)
+    if (curatedUrl.isNotBlank()) {
+      fetchRemoteBitmapSafely(curatedUrl, safeW, safeH)?.let { raw ->
+        return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+      }
+    }
+
+    // 6. Guaranteed offline visual fallback using category-appropriate bundled kitchen photo
+    val fallbackRes = when (recipe.category) {
+      RecipeCategory.BREAKFAST -> DRAWABLE_PANCAKES
+      RecipeCategory.LUNCH -> DRAWABLE_FAJITAS
+      RecipeCategory.DINNER -> DRAWABLE_LEMON_CHICKEN
+      RecipeCategory.SNACK, RecipeCategory.DESSERT -> DRAWABLE_PANCAKES
+      else -> DRAWABLE_GROCERY_PANTRY
+    }
+    decodeSampledResourceBitmap(context.resources, fallbackRes, safeW, safeH)?.let { raw ->
+      return centerCropBitmapAndRecycleSource(raw, safeW, safeH)
+    }
+
+    // Last-resort editorial color card (never returns null)
+    return renderFallbackBadgeBitmap(
+      label = recipe.title.take(2).uppercase(Locale.US),
+      bgHex = "#1F4649",
+      sizePx = safeH
+    )
+  }
+
+  private fun fetchRemoteBitmapSafely(urlStr: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+    val fetchBlock = {
+      runCatching {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+          connectTimeout = 2500
+          readTimeout = 3500
+          instanceFollowRedirects = true
+          setRequestProperty("User-Agent", "FamilyOS-Android")
+        }
+        try {
+          if (conn.responseCode in 200..299) {
+            val bytes = conn.inputStream.use { it.readBytes() }
+            if (bytes.size >= 128) {
+              val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+              val opts = BitmapFactory.Options().apply {
+                inSampleSize = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                  calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+                } else 1
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+              }
+              BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            } else {
+              null
+            }
+          } else {
+            null
+          }
+        } finally {
+          conn.disconnect()
+        }
+      }.getOrNull()
+    }
+
+    return if (Looper.myLooper() == Looper.getMainLooper()) {
+      val executor = Executors.newSingleThreadExecutor()
+      try {
+        executor.submit<Bitmap?>(fetchBlock).get(4, TimeUnit.SECONDS)
+      } catch (_: Exception) {
+        null
+      } finally {
+        executor.shutdownNow()
+      }
+    } else {
+      fetchBlock()
+    }
+  }
+
+  private fun centerCropBitmapAndRecycleSource(source: Bitmap, targetW: Int, targetH: Int): Bitmap {
+    if (source.width == targetW && source.height == targetH) return source
+    val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val scale = maxOf(targetW.toFloat() / source.width.toFloat(), targetH.toFloat() / source.height.toFloat())
+    val drawW = source.width * scale
+    val drawH = source.height * scale
+    val left = (targetW - drawW) / 2f
+    val top = (targetH - drawH) / 2f
+    canvas.drawBitmap(
+      source,
+      null,
+      RectF(left, top, left + drawW, top + drawH),
+      Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    )
+    if (!source.isRecycled) source.recycle()
+    return out
   }
 }
